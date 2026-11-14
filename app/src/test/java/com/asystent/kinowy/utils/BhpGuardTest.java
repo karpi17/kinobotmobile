@@ -123,4 +123,49 @@ public class BhpGuardTest {
         org.junit.Assert.assertNotNull(overtime);
         assertEquals("2026-07-31", overtime.getDate());
     }
+
+    @Test
+    public void checkSchedule_overlappingShifts_detectsClopenAlert() {
+        List<Shift> shifts = Arrays.asList(
+                new Shift("2026-08-10", "17:00", "02:00", "Zamek", true, false, "ZAMEK"),
+                new Shift("2026-08-11", "01:00", "09:00", "Open", true, false, "OPEN")
+        );
+
+        List<BhpAlert> alerts = BhpGuard.checkSchedule(shifts);
+        boolean foundOverlapClopen = false;
+        for (BhpAlert a : alerts) {
+            if ("CLOPEN".equals(a.getType()) && "2026-08-11".equals(a.getDate())) {
+                foundOverlapClopen = true;
+                break;
+            }
+        }
+        assertTrue(foundOverlapClopen);
+    }
+
+    @Test
+    public void checkSchedule_sundayNightShift_splitsHoursAcrossIsoWeeks() {
+        // Tydzień 31: pn-czw (4 * 10h = 40h) + niedziela 17:00-02:00 (+7h przed północą = 47h <= 48h)
+        // Tydzień 32: +2h po północy z niedzieli + 47h w tygodniu = 49h (> 48h => OVERTIME w 2026-08-07)
+        List<Shift> shifts = Arrays.asList(
+                new Shift("2026-07-27", "09:00", "19:00", "Bar", true, false, "BAR"),
+                new Shift("2026-07-28", "09:00", "19:00", "Bar", true, false, "BAR"),
+                new Shift("2026-07-29", "09:00", "19:00", "Bar", true, false, "BAR"),
+                new Shift("2026-07-30", "09:00", "19:00", "Bar", true, false, "BAR"),
+                new Shift("2026-08-02", "17:00", "02:00", "Zamek", true, false, "ZAMEK"),
+                new Shift("2026-08-03", "14:00", "22:00", "Bar", true, false, "BAR"),
+                new Shift("2026-08-04", "12:00", "22:00", "Bar", true, false, "BAR"),
+                new Shift("2026-08-05", "12:00", "22:00", "Bar", true, false, "BAR"),
+                new Shift("2026-08-06", "12:00", "22:00", "Bar", true, false, "BAR"),
+                new Shift("2026-08-07", "12:00", "21:00", "Bar", true, false, "BAR")
+        );
+
+        List<BhpAlert> alerts = BhpGuard.checkSchedule(shifts);
+        List<String> overtimeDates = new java.util.ArrayList<>();
+        for (BhpAlert a : alerts) {
+            if ("OVERTIME".equals(a.getType())) {
+                overtimeDates.add(a.getDate());
+            }
+        }
+        assertEquals(Collections.singletonList("2026-08-07"), overtimeDates);
+    }
 }

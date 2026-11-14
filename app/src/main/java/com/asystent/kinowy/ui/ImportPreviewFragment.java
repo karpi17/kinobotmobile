@@ -272,7 +272,7 @@ public class ImportPreviewFragment extends Fragment {
                 });
             }
             updatePreviewCoworkers.run();
-            java.util.concurrent.Executors.newSingleThreadExecutor().execute(() -> {
+            viewModel.runInBackground(() -> {
                 try {
                     List<com.asystent.kinowy.models.GlobalShift> existing = viewModel.getGlobalShiftsByDate(shift.getDate());
                     if (existing != null && !existing.isEmpty() && isAdded()) {

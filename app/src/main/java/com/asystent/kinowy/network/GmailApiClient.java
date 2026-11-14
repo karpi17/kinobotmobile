@@ -36,6 +36,7 @@ public class GmailApiClient {
     private GmailApiClient() {
         // --- Logging interceptor ---
         HttpLoggingInterceptor loggingInterceptor = new HttpLoggingInterceptor();
+        loggingInterceptor.redactHeader("Authorization");
         loggingInterceptor.setLevel(com.asystent.kinowy.BuildConfig.DEBUG
                 ? HttpLoggingInterceptor.Level.BODY
                 : HttpLoggingInterceptor.Level.NONE);

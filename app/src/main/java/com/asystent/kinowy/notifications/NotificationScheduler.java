@@ -184,10 +184,20 @@ public class NotificationScheduler {
 
         long triggerAtMillis = time.atZone(ZoneId.systemDefault()).toInstant().toEpochMilli();
 
+        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.S
+                && !alarmManager.canScheduleExactAlarms()) {
+            Log.w(TAG, "Brak uprawnień do exact alarms (Android 12+). Używam setAndAllowWhileIdle.");
+            alarmManager.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerAtMillis, pendingIntent);
+            return;
+        }
+
         try {
             alarmManager.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerAtMillis, pendingIntent);
         } catch (SecurityException e) {
-            Log.e(TAG, "Brak uprawnień do ustawienia precyzyjnego alarmu.", e);
+            Log.w(TAG, "SecurityException przy setExactAndAllowWhileIdle — fallback do setAndAllowWhileIdle.", e);
+            try {
+                alarmManager.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerAtMillis, pendingIntent);
+            } catch (Exception ignored) {}
         }
     }
 }

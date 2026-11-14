@@ -131,4 +131,21 @@ public class NewFormatExcelParserTest {
         NewFormatExcelParser.ParsedShiftInfo wzInfo = parser.parseShiftText("WZ");
         assertFalse(wzInfo.isShift);
     }
+
+    @Test
+    public void testParseRejectsOutOfRangeHoursAndMinutes() {
+        NewFormatExcelParser.ParsedShiftInfo badHour = parser.parseShiftText("17-29");
+        assertFalse(badHour.isShift);
+
+        NewFormatExcelParser.ParsedShiftInfo badMinute = parser.parseShiftText("17:75-01:00");
+        assertFalse(badMinute.isShift);
+
+        NewFormatExcelParser.ParsedShiftInfo badClose = parser.parseShiftText("close od 29");
+        assertTrue(badClose.isShift);
+        assertEquals("17:00", badClose.startTime);
+
+        NewFormatExcelParser.ParsedShiftInfo badOpen = parser.parseShiftText("open do 25:75");
+        assertTrue(badOpen.isShift);
+        assertEquals("17:00", badOpen.endTime);
+    }
 }

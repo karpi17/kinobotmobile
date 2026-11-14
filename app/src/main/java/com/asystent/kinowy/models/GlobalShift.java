@@ -68,8 +68,8 @@ public class GlobalShift {
                        String startTime, String endTime, String category) {
         this.name = name;
         this.date = date;
-        this.startTime = startTime;
-        this.endTime = endTime;
+        this.startTime = startTime != null ? startTime.trim() : "";
+        this.endTime = endTime != null ? endTime.trim() : "";
         this.category = category != null ? category : "UNKNOWN";
         this.isManuallyEdited = false;
         this.isDeleted = false;
@@ -91,10 +91,10 @@ public class GlobalShift {
     public void setDate(@NonNull String date) { this.date = date; }
 
     public String getStartTime() { return startTime; }
-    public void setStartTime(String startTime) { this.startTime = startTime; }
+    public void setStartTime(String startTime) { this.startTime = startTime != null ? startTime.trim() : ""; }
 
     public String getEndTime() { return endTime; }
-    public void setEndTime(String endTime) { this.endTime = endTime; }
+    public void setEndTime(String endTime) { this.endTime = endTime != null ? endTime.trim() : ""; }
 
     public String getCategory() { return category; }
     public void setCategory(String category) { this.category = category; }

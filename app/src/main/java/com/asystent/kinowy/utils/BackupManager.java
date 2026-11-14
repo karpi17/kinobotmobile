@@ -116,12 +116,12 @@ public class BackupManager {
             List<Shift> existingShifts = db.shiftDao().getAllShiftsSync();
             Set<String> shiftFingerprints = new HashSet<>();
             for (Shift s : existingShifts) {
-                shiftFingerprints.add(generateShiftKey(s.getDate(), s.getStartTime()));
+                shiftFingerprints.add(generateShiftKey(s));
             }
             int addedShifts = 0;
             int skippedShifts = 0;
             for (Shift s : backup.getShifts()) {
-                String key = generateShiftKey(s.getDate(), s.getStartTime());
+                String key = generateShiftKey(s);
                 if (!shiftFingerprints.contains(key)) {
                     // Wyjąć sztucznie zaaretowany identyfikator starego auto-increment z SQL-a ze zdmuchniętego pliku
                     s.setId(0); 
@@ -242,6 +242,8 @@ public class BackupManager {
 
         // 8. Odtwórz zaplanowane budziki i powiadomienia po przywróceniu kopii
         if (context != null) {
+            int alarmFailures = 0;
+            boolean scheduleError = false;
             try {
                 String userName = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
                         .getString("user_name", "");
@@ -250,14 +252,27 @@ public class BackupManager {
                         : db.globalShiftDao().getShiftsWithAlarms();
                 if (activeAlarms != null) {
                     for (GlobalShift shift : activeAlarms) {
-                        com.asystent.kinowy.alarm.AlarmScheduler.scheduleOneOffAlarm(context, shift);
+                        try {
+                            com.asystent.kinowy.alarm.AlarmScheduler.scheduleOneOffAlarm(context, shift);
+                        } catch (Exception e) {
+                            alarmFailures++;
+                            Log.w(TAG, "Nie udało się odtworzyć alarmu dla " + shift.getDate() + " " + shift.getStartTime(), e);
+                        }
                     }
                 }
                 List<Shift> allRestoredShifts = db.shiftDao().getAllShiftsSync();
                 if (allRestoredShifts != null && !allRestoredShifts.isEmpty()) {
                     com.asystent.kinowy.notifications.NotificationScheduler.scheduleAlarms(context, allRestoredShifts);
                 }
-            } catch (Exception ignored) {}
+            } catch (Exception e) {
+                scheduleError = true;
+                Log.w(TAG, "Błąd podczas odtwarzania alarmów i powiadomień po przywróceniu kopii", e);
+            }
+            if (alarmFailures > 0 || scheduleError) {
+                summary.setAlarmWarning(alarmFailures > 0
+                        ? "Nie udało się ponownie zaplanować " + alarmFailures + " budzików. Sprawdź uprawnienia dokładnych alarmów i zsynchronizuj budzik."
+                        : "Dane przywrócono, ale odtworzenie alarmów lub powiadomień nie powiodło się. Sprawdź uprawnienia i ustawienia budzika.");
+            }
         }
 
         summary.setSuccess(true);
@@ -265,8 +280,13 @@ public class BackupManager {
         return summary;
     }
 
-    private String generateShiftKey(String date, String start) {
-        return (date != null ? date.trim() : "") + "|" + (start != null ? start.trim() : "");
+    private String generateShiftKey(Shift s) {
+        if (s == null) return "|||";
+        String date = s.getDate() != null ? s.getDate().trim() : "";
+        String start = s.getStartTime() != null ? s.getStartTime().trim() : "";
+        String end = s.getEndTime() != null ? s.getEndTime().trim() : "";
+        String category = s.getCategory() != null ? s.getCategory().trim().toUpperCase(Locale.ROOT) : "";
+        return date + "|" + start + "|" + end + "|" + category;
     }
 
     /**
@@ -275,6 +295,7 @@ public class BackupManager {
     public static class RestoreSummary {
         private boolean success = false;
         private String failedReason = null;
+        private String alarmWarning = null;
         private int shiftsAdded;
         private int shiftsSkipped;
         private int globalShiftsAdded;
@@ -287,6 +308,9 @@ public class BackupManager {
 
         public String getFailedReason() { return failedReason; }
         public void setFailedReason(String failedReason) { this.failedReason = failedReason; }
+
+        public String getAlarmWarning() { return alarmWarning; }
+        public void setAlarmWarning(String alarmWarning) { this.alarmWarning = alarmWarning; }
 
         public int getShiftsAdded() { return shiftsAdded; }
         public void setShiftsAdded(int shiftsAdded) { this.shiftsAdded = shiftsAdded; }
@@ -310,7 +334,7 @@ public class BackupManager {
             if (!success) {
                 return "Błąd przywracania z kopii: " + (failedReason != null ? failedReason : "Nieznana awaria pliku");
             }
-            return String.format(Locale.getDefault(),
+            String baseSummary = String.format(Locale.getDefault(),
                 "🎉 Kopia bezpiecznie wczytana w mgnieniu oka!\n\n" +
                 "➕ Przywrócone zmiany robocze: %d\n" +
                 "⏭ Pominięte duplikaty z Twoich dat: %d\n" +
@@ -318,6 +342,10 @@ public class BackupManager {
                 "📊 Odnowione zestawienia budżetu: +%d\n\n" +
                 "Twoje dotychczasowe zmiany są nienaruszone!", 
                 shiftsAdded, shiftsSkipped, globalShiftsAdded, reportsAdded);
+            if (alarmWarning != null && !alarmWarning.isEmpty()) {
+                return baseSummary + "\n\n⚠️ " + alarmWarning;
+            }
+            return baseSummary;
         }
     }
 }

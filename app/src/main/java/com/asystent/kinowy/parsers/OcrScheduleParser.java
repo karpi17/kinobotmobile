@@ -60,8 +60,13 @@ public class OcrScheduleParser implements ScheduleParser {
 
         InputImage image = InputImage.fromBitmap(bitmap, 0);
         TextRecognizer recognizer = TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS);
-        
-        Text result = Tasks.await(recognizer.process(image));
+
+        Text result;
+        try {
+            result = Tasks.await(recognizer.process(image));
+        } finally {
+            recognizer.close();
+        }
 
         // 1. Zbieranie wszystkich linii tekstu
         List<Text.Line> allLines = new ArrayList<>();
@@ -181,19 +186,22 @@ public class OcrScheduleParser implements ScheduleParser {
             }
 
             if (!filePairs.isEmpty()) {
-                int corrected = crossCheckOcrMonth(monthValue, currentYear, filePairs);
-                if (corrected != monthValue) {
+                int[] corrected = crossCheckOcrMonth(monthValue, currentYear, filePairs);
+                int correctedMonth = corrected[0];
+                int correctedYear = corrected[1];
+                if (correctedMonth != monthValue || correctedYear != currentYear) {
                     String detectedName  = java.time.Month.of(monthValue).getDisplayName(
                             java.time.format.TextStyle.FULL, new java.util.Locale("pl", "PL"));
-                    String correctedName = java.time.Month.of(corrected).getDisplayName(
+                    String correctedName = java.time.Month.of(correctedMonth).getDisplayName(
                             java.time.format.TextStyle.FULL, new java.util.Locale("pl", "PL"));
                     warnings.add(new ParserWarning(ParserWarning.Type.OTHER,
                             "⚠️ UWAGA: Nagłówek grafiku wskazuje na " + detectedName.toUpperCase()
-                            + ", ale układ dni tygodnia na zdjęciu odpowiada " + correctedName.toUpperCase()
+                            + ", ale układ dni tygodnia na zdjęciu odpowiada " + correctedName.toUpperCase() + " " + correctedYear
                             + ". Menedżer prawdopodobnie zapomniał zmienić nazwę miesiąca. "
-                            + "Automatycznie przyjęto: " + correctedName + "."));
-                    android.util.Log.w(TAG, "⚠️ OCR auto-korekta miesiąca: " + detectedName + " → " + correctedName);
-                    monthValue = corrected;
+                            + "Automatycznie przyjęto: " + correctedName + " " + correctedYear + "."));
+                    android.util.Log.w(TAG, "⚠️ OCR auto-korekta miesiąca: " + detectedName + " → " + correctedName + " (" + correctedYear + ")");
+                    monthValue = correctedMonth;
+                    currentYear = correctedYear;
                 }
             }
         }
@@ -332,22 +340,15 @@ public class OcrScheduleParser implements ScheduleParser {
             }
         }
 
-        if (namesRow != null && targetUserElement == null) {
-            warnings.add(new ParserWarning(ParserWarning.Type.UNKNOWN_NAME, "Nie znaleziono imienia " + targetUserName + ". Wybrano pierwszą osobę."));
-            for (Text.Line line : namesRow) {
-                String text = line.getText().trim().toLowerCase();
-                if (!text.isEmpty() && !text.contains("godz") && !text.matches(".*(pon|wt|śr|czw|pt|sob|ndz|monday|tuesday|wednesday|thursday|friday|saturday|sunday|august|lipiec).*")) {
-                    targetUserElement = line;
-                    break;
-                }
-            }
-            if (targetUserElement == null && !namesRow.isEmpty()) {
-                targetUserElement = namesRow.get(0);
-            }
-        }
-        
-        if (targetUserElement == null) {
+        if (namesRow == null || namesRow.isEmpty()) {
             throw new IllegalArgumentException("Nie wykryto struktury tabeli ani żadnego imienia w zdjęciu grafiku.");
+        }
+
+        if (targetUserElement == null) {
+            warnings.add(new ParserWarning(
+                    ParserWarning.Type.UNKNOWN_NAME,
+                    "Brak Twojej kolumny (" + targetUserName + ") w tym zdjęciu grafiku — zaimportowano wyłącznie zmiany ekipy."
+            ));
         }
 
         int namesRowIndex = rows.indexOf(namesRow);
@@ -553,7 +554,7 @@ public class OcrScheduleParser implements ScheduleParser {
                 String rawText = fullText.toString().trim();
                 NewFormatExcelParser.ParsedShiftInfo info = shiftParser.parseShiftText(rawText);
                 String empName = uniqueNamesMap.containsKey(nameEl) ? uniqueNamesMap.get(nameEl) : nameEl.getText().trim();
-                boolean isTargetUser = (nameEl == targetUserElement);
+                boolean isTargetUser = (targetUserElement != null && nameEl == targetUserElement);
 
                 // Diagnostyka: loguj rawText dla użytkownika oraz dla każdego kto dostał WOLNE
                 if (isTargetUser && !info.isShift) {
@@ -619,7 +620,7 @@ public class OcrScheduleParser implements ScheduleParser {
                     break;
                 }
             }
-            if (!targetUserHasEntryForToday) {
+            if (targetUserElement != null && !targetUserHasEntryForToday) {
                 Log.d(TAG, "[" + dateStr + "] KACPER WOLNE — rawText='(brak komórki OCR)'");
                 Shift userShift = new Shift(dateStr, "", "", "WOLNE", false, false, "WOLNE");
                 userShift.setClosingCrew("");
@@ -662,6 +663,16 @@ public class OcrScheduleParser implements ScheduleParser {
                 0.75f,
                 "OCR ML Kit"
         );
+        int workShiftCount = 0;
+        for (Shift s : targetUserShifts) {
+            if (s != null && s.getStartTime() != null && !s.getStartTime().trim().isEmpty()
+                    && s.getEndTime() != null && !s.getEndTime().trim().isEmpty()) {
+                workShiftCount++;
+            }
+        }
+        if (workShiftCount == 0 && !targetUserShifts.isEmpty()) {
+            targetUserShifts.clear();
+        }
         parseResult.setTargetUserShifts(targetUserShifts);
         parseResult.setDetectedEmployees(detectedEmployees);
 
@@ -759,6 +770,9 @@ public class OcrScheduleParser implements ScheduleParser {
         android.graphics.Paint paint = new android.graphics.Paint();
         paint.setColorFilter(new android.graphics.ColorMatrixColorFilter(cm));
         canvas.drawBitmap(scaled, 0, 0, paint);
+        if (scaled != original && !scaled.isRecycled()) {
+            scaled.recycle();
+        }
 
         return result;
     }
@@ -766,12 +780,12 @@ public class OcrScheduleParser implements ScheduleParser {
     /**
      * Cross-check miesiąca na podstawie par (dayNum, dayOfWeekValue) z obrazu OCR.
      * Identyczna logika jak NewFormatExcelParser.crossCheckMonthWithDaysOfWeek().
-     * @return poprawiony miesiąc (1-12); równy detectedMonth jeśli brak konfliktu
+     * @return tablica {poprawiony miesiąc (1-12), rok}; równa {detectedMonth, year} jeśli brak konfliktu
      */
-    private int crossCheckOcrMonth(int detectedMonth, int year, java.util.List<int[]> pairs) {
+    private int[] crossCheckOcrMonth(int detectedMonth, int year, java.util.List<int[]> pairs) {
         if (ocrMonthMatchesPairs(detectedMonth, year, pairs)) {
             android.util.Log.d(TAG, "crossCheck OCR: miesiąc " + detectedMonth + " PASUJE ✅");
-            return detectedMonth;
+            return new int[]{detectedMonth, year};
         }
         android.util.Log.w(TAG, "crossCheck OCR: miesiąc " + detectedMonth + " NIE pasuje — szukam korekty...");
         for (int delta = 1; delta <= 3; delta++) {
@@ -781,13 +795,13 @@ public class OcrScheduleParser implements ScheduleParser {
                 if (candidate == 12 && sign == -1 && detectedMonth <= 3) candYear--;
                 if (candidate == 1  && sign ==  1 && detectedMonth >= 11) candYear++;
                 if (ocrMonthMatchesPairs(candidate, candYear, pairs)) {
-                    android.util.Log.w(TAG, "crossCheck OCR: auto-korekta " + detectedMonth + " → " + candidate);
-                    return candidate;
+                    android.util.Log.w(TAG, "crossCheck OCR: auto-korekta " + detectedMonth + " → " + candidate + " (" + candYear + ")");
+                    return new int[]{candidate, candYear};
                 }
             }
         }
         android.util.Log.w(TAG, "crossCheck OCR: nie znaleziono pasującego miesiąca");
-        return detectedMonth;
+        return new int[]{detectedMonth, year};
     }
 
     private boolean ocrMonthMatchesPairs(int month, int year, java.util.List<int[]> pairs) {

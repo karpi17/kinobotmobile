@@ -56,19 +56,6 @@ public interface GlobalShiftDao {
     void deleteGlobalShift(GlobalShift shift);
 
     /**
-     * Aktualizuje stan alarmu dla konkretnej zmiany.
-     * Identyfikacja po dacie + godzinie startu (bo alarm dotyczy zmiany użytkownika).
-     *
-     * @param date      data zmiany (yyyy-MM-dd)
-     * @param startTime godzina startu (HH:mm)
-     * @param hasAlarm  true = alarm aktywny
-     * @param offset    minuty wyprzedzenia przed startTime
-     */
-    @Query("UPDATE global_shifts SET has_alarm = :hasAlarm, alarm_offset_minutes = :offset " +
-           "WHERE date = :date AND start_time = :startTime AND is_deleted = 0")
-    void updateAlarmState(String date, String startTime, boolean hasAlarm, int offset);
-
-    /**
      * Aktualizuje stan alarmu tylko dla rekordu należącego do użytkownika.
      */
     @Query("UPDATE global_shifts SET has_alarm = :hasAlarm, alarm_offset_minutes = :offset " +
@@ -150,9 +137,16 @@ public interface GlobalShiftDao {
     List<String> getCategoriesForEmployee(String name);
 
     /**
-     * Sprawdza, czy istnieje ręcznie edytowany rekord o tych samych danych.
+     * Sprawdza, czy istnieje ręcznie edytowany lub usunięty rekord o tych samych danych
+     * (dla konkretnego pracownika, daty i godziny startu — bez blokowania niezależnych zmian tego samego dnia).
      * Używane w {@link #insertAllSafe(List)} do ochrony manualnych zmian.
      */
+    @Query("SELECT COUNT(*) FROM global_shifts " +
+           "WHERE LOWER(name) = LOWER(:name) AND date = :date " +
+           "AND (is_manually_edited = 1 OR is_deleted = 1) " +
+           "AND (start_time = :startTime OR start_time = '' OR :startTime = '')")
+    int countManuallyEditedConflict(String name, String date, String startTime);
+
     @Query("SELECT COUNT(*) FROM global_shifts " +
            "WHERE name = :name AND date = :date " +
            "AND (is_manually_edited = 1 OR is_deleted = 1)")
@@ -162,7 +156,8 @@ public interface GlobalShiftDao {
      * Wstawia listę zmian z Excela, chroniąc ręcznie edytowane rekordy.
      * <p>
      * Dla każdej zmiany sprawdza, czy istnieje ręczny override
-     * na ten sam dzień i pracownika — jeśli tak, pomija wstawianie.
+     * dla konkretnej zmiany (imię, data i godzina startu) — jeśli tak, pomija wstawianie.
+     * Normalizuje też puste wartości startTime/endTime (brak SQL NULL w indeksie UNIQUE).
      * <p>
      * <b>Wywoływać na wątku w tle.</b>
      */
@@ -172,9 +167,14 @@ public interface GlobalShiftDao {
         // Zbieramy bezpieczne rekordy do wstawienia — jedna transakcja zamiast N
         List<GlobalShift> safeToInsert = new java.util.ArrayList<>();
         for (GlobalShift gs : shifts) {
-            // Pomiń jeśli istnieje ręczna edycja lub soft-delete dla tego pracownika w tym dniu
+            if (gs == null) continue;
+            gs.setStartTime(gs.getStartTime());
+            gs.setEndTime(gs.getEndTime());
+            if (gs.getStartTime() == null || gs.getStartTime().isEmpty()) {
+                continue;
+            }
             int manualCount = countManuallyEditedByNameAndDate(gs.getName(), gs.getDate());
-            if (manualCount == 0) {
+            if (manualCount == 0 || countManuallyEditedConflict(gs.getName(), gs.getDate(), gs.getStartTime()) == 0) {
                 safeToInsert.add(gs);
             }
         }

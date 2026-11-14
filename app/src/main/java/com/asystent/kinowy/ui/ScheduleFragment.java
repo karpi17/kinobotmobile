@@ -152,7 +152,7 @@ public class ScheduleFragment extends Fragment implements ShiftAdapter.OnShiftCl
 
     private void showFullDayCrewDialog(String dateStr) {
         if (!isAdded()) return;
-        Executors.newSingleThreadExecutor().execute(() -> {
+        viewModel.runInBackground(() -> {
             List<GlobalShift> dailyShifts = viewModel.getGlobalShiftsByDate(dateStr);
             if (!isAdded() || getActivity() == null) return;
             getActivity().runOnUiThread(() -> {
@@ -166,7 +166,7 @@ public class ScheduleFragment extends Fragment implements ShiftAdapter.OnShiftCl
                 final CoworkerAdapter[] cwHolder = new CoworkerAdapter[1];
                 CoworkerAdapter cwAdapter = new CoworkerAdapter((gs, pos) -> {
                     showCoworkerEditDialog(gs, pos, cwHolder[0], rv, () -> {
-                        Executors.newSingleThreadExecutor().execute(() -> {
+                        viewModel.runInBackground(() -> {
                             List<GlobalShift> refreshed = viewModel.getGlobalShiftsByDate(dateStr);
                             if (isAdded() && getActivity() != null) {
                                 getActivity().runOnUiThread(() -> cwHolder[0].setData(refreshed, refreshed));
@@ -209,7 +209,7 @@ public class ScheduleFragment extends Fragment implements ShiftAdapter.OnShiftCl
         final android.content.Context ctx = requireContext().getApplicationContext();
         final List<String> suggestionsSnapshot = viewModel.getClosingCrewSuggestions().getValue();
 
-        Executors.newSingleThreadExecutor().execute(() -> {
+        viewModel.runInBackground(() -> {
             List<GlobalShift> allGlobal = viewModel.getAllGlobalShiftsSync();
             List<com.asystent.kinowy.models.ActiveEmployee> activeEmployees = viewModel.getAllActiveEmployeesSync();
             String myName = ctx.getSharedPreferences("asystent_kinowy_prefs", android.content.Context.MODE_PRIVATE)
@@ -326,7 +326,7 @@ public class ScheduleFragment extends Fragment implements ShiftAdapter.OnShiftCl
                 && myEnd != null && !myEnd.trim().isEmpty();
         final boolean fullDayMode = forceFullDay || !hasMyHours;
 
-        Executors.newSingleThreadExecutor().execute(() -> {
+        viewModel.runInBackground(() -> {
             List<GlobalShift> dailyShifts = viewModel.getGlobalShiftsByDate(date);
             List<GlobalShift> displayList = new ArrayList<>();
             String myName = ctx
@@ -778,7 +778,7 @@ public class ScheduleFragment extends Fragment implements ShiftAdapter.OnShiftCl
             }
 
             if (shift.getDate() != null && shift.getStartTime() != null && !shift.getStartTime().isEmpty()) {
-                Executors.newSingleThreadExecutor().execute(() -> {
+                viewModel.runInBackground(() -> {
                     GlobalShift alarmState = viewModel.getAlarmStateForShift(
                             shift.getDate(), shift.getStartTime());
                     if (isAdded() && getActivity() != null) {

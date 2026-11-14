@@ -153,6 +153,12 @@ public class ShiftRepository {
      */
     public void deleteAll() {
         executor.execute(() -> {
+            List<Shift> existing = shiftDao.getAllShiftsSync();
+            if (existing != null) {
+                for (Shift s : existing) {
+                    NotificationScheduler.cancelAlarmsForShift(application, s);
+                }
+            }
             shiftDao.deleteAll();
             com.asystent.kinowy.widget.ShiftWidgetProvider.triggerUpdate(application);
             com.asystent.kinowy.widget.ShiftStackWidgetProvider.triggerUpdate(application);
@@ -192,6 +198,14 @@ public class ShiftRepository {
      * @return liczba usuniętych wierszy
      */
     public int deleteNonManualShiftsForDate(String date) {
+        List<Shift> existing = shiftDao.getShiftsByDateSync(date);
+        if (existing != null) {
+            for (Shift s : existing) {
+                if (s != null && !s.isManual()) {
+                    NotificationScheduler.cancelAlarmsForShift(application, s);
+                }
+            }
+        }
         return shiftDao.deleteNonManualShiftsForDate(date);
     }
 }
