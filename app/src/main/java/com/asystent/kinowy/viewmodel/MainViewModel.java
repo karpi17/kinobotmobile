@@ -1048,34 +1048,7 @@ public class MainViewModel extends AndroidViewModel {
      * z obsługą anulowania starego alarmu przy zmianie godziny rozpoczęcia.
      */
     private GlobalShift findUserGlobalShift(String date, String startTime, String userName) {
-        if (date == null || startTime == null || startTime.trim().isEmpty()) return null;
-        String cleanStart = startTime.trim();
-        List<GlobalShift> dayShifts = globalShiftDao.getShiftsByDate(date);
-        if (dayShifts == null || dayShifts.isEmpty()) return null;
-
-        GlobalShift exactMatch = null;
-        GlobalShift fallbackMatch = null;
-        boolean hasUserName = userName != null && !userName.trim().isEmpty();
-
-        for (GlobalShift gs : dayShifts) {
-            if (gs == null || !cleanStart.equals(gs.getStartTime())) continue;
-
-            boolean matchesUser = hasUserName && com.asystent.kinowy.utils.ShiftUtils.isSelfShift(gs, userName, null, null);
-            boolean matchesGeneric = "Użytkownik".equalsIgnoreCase(gs.getName());
-            if (!matchesUser && !matchesGeneric) continue;
-
-            if (matchesUser) {
-                if (exactMatch == null
-                        || (!exactMatch.isHasAlarm() && gs.isHasAlarm())
-                        || (!exactMatch.isManuallyEdited() && gs.isManuallyEdited())) {
-                    exactMatch = gs;
-                }
-            } else if (fallbackMatch == null
-                    || (!fallbackMatch.isHasAlarm() && gs.isHasAlarm())) {
-                fallbackMatch = gs;
-            }
-        }
-        return exactMatch != null ? exactMatch : fallbackMatch;
+        return globalShiftDao.findUserShiftForDateAndStart(date, startTime, userName);
     }
 
     public void toggleAlarmForShift(String date, String startTime,
@@ -1242,11 +1215,45 @@ public class MainViewModel extends AndroidViewModel {
      * @param parseResult wynik parsowania (Excel, PDF, OCR)
      * @param safeMode    true = dodaje/aktualizuje zmiany chroniąc ręczne wpisy
      */
-    private void clearNonManualGlobalShiftsForImport(com.asystent.kinowy.parsers.ScheduleParseResult parseResult) {
+    private String resolveImportSourceType(com.asystent.kinowy.parsers.ScheduleParseResult parseResult) {
+        if (parseResult == null) return GlobalShift.SOURCE_UNKNOWN;
+        String src = parseResult.getSourceType();
+        if (src != null && !src.trim().isEmpty() && !GlobalShift.SOURCE_UNKNOWN.equals(src)) {
+            return src;
+        }
+        String srcDesc = parseResult.getSourceDescription();
+        if (srcDesc != null && srcDesc.toUpperCase(Locale.ROOT).contains("OCR")) {
+            return GlobalShift.SOURCE_OCR;
+        }
+        if (parseResult.getAllGlobalShifts() != null) {
+            for (GlobalShift gs : parseResult.getAllGlobalShifts()) {
+                if (gs != null && gs.getSourceType() != null
+                        && !GlobalShift.SOURCE_UNKNOWN.equals(gs.getSourceType())) {
+                    return gs.getSourceType();
+                }
+            }
+        }
+        if (parseResult.getTargetUserShifts() != null) {
+            for (Shift s : parseResult.getTargetUserShifts()) {
+                if (s != null && s.getSourceType() != null
+                        && !GlobalShift.SOURCE_UNKNOWN.equals(s.getSourceType())) {
+                    return s.getSourceType();
+                }
+            }
+        }
+        return GlobalShift.SOURCE_UNKNOWN;
+    }
+
+    private void clearNonManualGlobalShiftsForImport(
+            com.asystent.kinowy.parsers.ScheduleParseResult parseResult,
+            String sourceType) {
         if (parseResult == null) return;
         List<GlobalShift> globalShifts = parseResult.getAllGlobalShifts();
         List<String> importedDates = parseResult.getAllDates();
         if (importedDates == null || importedDates.isEmpty()) return;
+
+        String effectiveSourceType = (sourceType != null && !sourceType.trim().isEmpty())
+                ? sourceType : GlobalShift.SOURCE_UNKNOWN;
 
         java.util.Set<String> namesInImport = new java.util.HashSet<>();
         if (parseResult.getFoundNames() != null) {
@@ -1268,14 +1275,82 @@ public class MainViewModel extends AndroidViewModel {
         for (String d : importedDates) {
             if (d == null || d.trim().isEmpty()) continue;
             for (String empName : namesInImport) {
-                globalShiftDao.deleteNonManualGlobalShiftsForDateAndName(d, empName);
+                globalShiftDao.deleteNonManualGlobalShiftsForDateNameAndSource(d, empName, effectiveSourceType);
                 // Jeśli importujemy osobę z sufiksem roli (np. "Kasia (Manager)", "Zosia (Deputy)"),
                 // usuń też ewentualny stary wpis bez sufiksu roli (z wyjątkiem "Kacper", bo jest dwóch Kacprów w biurze)
                 int parenIdx = empName.indexOf(" (");
                 if (parenIdx > 0) {
                     String baseName = empName.substring(0, parenIdx).trim();
                     if (!baseName.equalsIgnoreCase("Kacper")) {
-                        globalShiftDao.deleteNonManualGlobalShiftsForDateAndName(d, baseName);
+                        globalShiftDao.deleteNonManualGlobalShiftsForDateNameAndSource(d, baseName, effectiveSourceType);
+                    }
+                }
+            }
+        }
+    }
+
+    private void syncGlobalShiftsInTransaction(
+            com.asystent.kinowy.parsers.ScheduleParseResult parseResult,
+            String sourceType,
+            String userName,
+            boolean clearExisting,
+            List<GlobalShift> alarmsToCancel,
+            List<GlobalShift> alarmsToSchedule) {
+        if (parseResult == null) return;
+
+        String effectiveSourceType = (sourceType != null && !sourceType.trim().isEmpty())
+                ? sourceType : GlobalShift.SOURCE_UNKNOWN;
+
+        // Zapamiętaj aktywne alarmy użytkownika przed czyszczeniem/nadpisaniem
+        List<GlobalShift> existingAlarms = globalShiftDao.getUserShiftsWithAlarms(userName);
+        java.util.Map<String, GlobalShift> savedAlarmsByKey = new java.util.HashMap<>();
+        if (existingAlarms != null) {
+            for (GlobalShift ags : existingAlarms) {
+                savedAlarmsByKey.put(ags.getDate() + "|" + ags.getStartTime(), ags);
+            }
+        }
+
+        List<GlobalShift> globalShifts = parseResult.getAllGlobalShifts();
+        List<String> importedDates = parseResult.getAllDates();
+
+        if (clearExisting) {
+            clearNonManualGlobalShiftsForImport(parseResult, effectiveSourceType);
+        }
+
+        if (globalShifts != null && !globalShifts.isEmpty()) {
+            if (!GlobalShift.SOURCE_UNKNOWN.equals(effectiveSourceType)) {
+                for (GlobalShift gs : globalShifts) {
+                    if (gs != null && GlobalShift.SOURCE_UNKNOWN.equals(gs.getSourceType())) {
+                        gs.setSourceType(effectiveSourceType);
+                    }
+                }
+            }
+            globalShiftDao.insertAllSafe(globalShifts);
+            Log.d(TAG, "Zapisano globalne zmiany (safe): " + globalShifts.size());
+        }
+
+        // Przywróć stan alarmów dla zmian z importu lub wyczyść jeśli zmiana z tego źródła zniknęła
+        if (!savedAlarmsByKey.isEmpty()) {
+            java.util.Set<String> importedDateSet = importedDates != null
+                    ? new java.util.HashSet<>(importedDates) : java.util.Collections.emptySet();
+            for (GlobalShift oldAlarmGs : savedAlarmsByKey.values()) {
+                if (importedDateSet.contains(oldAlarmGs.getDate())) {
+                    GlobalShift currentGs = findUserGlobalShift(
+                            oldAlarmGs.getDate(), oldAlarmGs.getStartTime(), userName);
+                    if (currentGs != null) {
+                        currentGs.setHasAlarm(true);
+                        currentGs.setAlarmOffsetMinutes(oldAlarmGs.getAlarmOffsetMinutes());
+                        globalShiftDao.updateGlobalShift(currentGs);
+                        alarmsToCancel.add(oldAlarmGs);
+                        alarmsToSchedule.add(currentGs);
+                    } else if (!GlobalShift.SOURCE_UNKNOWN.equals(effectiveSourceType)
+                            && !GlobalShift.SOURCE_UNKNOWN.equals(oldAlarmGs.getSourceType())
+                            && !effectiveSourceType.equals(oldAlarmGs.getSourceType())) {
+                        continue;
+                    } else {
+                        alarmsToCancel.add(oldAlarmGs);
+                        oldAlarmGs.setHasAlarm(false);
+                        globalShiftDao.updateGlobalShift(oldAlarmGs);
                     }
                 }
             }
@@ -1287,57 +1362,17 @@ public class MainViewModel extends AndroidViewModel {
         executor.execute(() -> {
             try {
                 String userName = resolveCurrentUserName();
+                String sourceType = resolveImportSourceType(parseResult);
                 int[] counts = new int[2]; // [0] = addedCount, [1] = skippedCount
                 java.util.List<GlobalShift> alarmsToCancel = new java.util.ArrayList<>();
                 java.util.List<GlobalShift> alarmsToSchedule = new java.util.ArrayList<>();
+                java.util.List<Shift> notificationsToCancel = new java.util.ArrayList<>();
 
                 com.asystent.kinowy.db.AppDatabase.getInstance(getApplication()).runInTransaction(() -> {
-                    // Zapamiętaj aktywne alarmy użytkownika przed czyszczeniem/nadpisaniem
-                    List<GlobalShift> existingAlarms = globalShiftDao.getShiftsWithAlarmsForUser(userName);
-                    java.util.Map<String, GlobalShift> savedAlarmsByKey = new java.util.HashMap<>();
-                    if (existingAlarms != null) {
-                        for (GlobalShift ags : existingAlarms) {
-                            savedAlarmsByKey.put(ags.getDate() + "|" + ags.getStartTime(), ags);
-                        }
-                    }
-
-                    // 1. Zapis zmian ekipy (BEZSTRATNE ŁĄCZENIE: usuwamy tylko osoby obecne w wgrywanym pliku,
-                    // dzięki czemu wgranie Grafiku Pracowniczego Excel nie kasuje Grafiku Biurowego i odwrotnie)
-                    List<GlobalShift> globalShifts = parseResult.getAllGlobalShifts();
-                    List<String> importedDates = parseResult.getAllDates();
-
-                    if (clearExisting) {
-                        clearNonManualGlobalShiftsForImport(parseResult);
-                    }
-
-                    if (globalShifts != null && !globalShifts.isEmpty()) {
-                        globalShiftDao.insertAllSafe(globalShifts);
-                        Log.d(TAG, "Zapisano globalne zmiany (safe): " + globalShifts.size());
-                    }
-
-                    // Przywróć stan alarmów dla zmian z importu lub wyczyść jeśli zmiana zniknęła
-                    if (!savedAlarmsByKey.isEmpty()) {
-                        java.util.Set<String> importedDateSet = importedDates != null
-                                ? new java.util.HashSet<>(importedDates) : java.util.Collections.emptySet();
-                        for (java.util.Map.Entry<String, GlobalShift> entry : savedAlarmsByKey.entrySet()) {
-                            GlobalShift oldAlarmGs = entry.getValue();
-                            if (importedDateSet.contains(oldAlarmGs.getDate())) {
-                                GlobalShift currentGs = findUserGlobalShift(
-                                        oldAlarmGs.getDate(), oldAlarmGs.getStartTime(), userName);
-                                if (currentGs != null) {
-                                    currentGs.setHasAlarm(true);
-                                    currentGs.setAlarmOffsetMinutes(oldAlarmGs.getAlarmOffsetMinutes());
-                                    globalShiftDao.updateGlobalShift(currentGs);
-                                    alarmsToCancel.add(oldAlarmGs);
-                                    alarmsToSchedule.add(currentGs);
-                                } else {
-                                    alarmsToCancel.add(oldAlarmGs);
-                                    oldAlarmGs.setHasAlarm(false);
-                                    globalShiftDao.updateGlobalShift(oldAlarmGs);
-                                }
-                            }
-                        }
-                    }
+                    // 1. Zapis zmian ekipy z izolacją źródeł (OCR / Excel Biurowy / Excel Pracowniczy)
+                    syncGlobalShiftsInTransaction(
+                            parseResult, sourceType, userName, clearExisting,
+                            alarmsToCancel, alarmsToSchedule);
 
                     // 2. Słownik pracowników
                     if (parseResult.getDetectedEmployees() != null && !parseResult.getDetectedEmployees().isEmpty()) {
@@ -1365,7 +1400,7 @@ public class MainViewModel extends AndroidViewModel {
                         }
                     }
 
-                    // 3. Zmiany użytkownika — UPSERT per-date (tylko jeśli plik faktycznie zawiera zmiany robocze użytkownika)
+                    // 3. Zmiany użytkownika — UPSERT per-date z zachowaniem wielokrotnych zmian w jednym dniu
                     List<Shift> userShifts = parseResult.getTargetUserShifts();
                     int workShiftCount = 0;
                     if (userShifts != null) {
@@ -1378,41 +1413,105 @@ public class MainViewModel extends AndroidViewModel {
                     }
 
                     if (userShifts != null && !userShifts.isEmpty() && workShiftCount > 0) {
-                        for (Shift incoming : userShifts) {
-                            String date = incoming.getDate();
-                            if (date == null || date.isEmpty()) continue;
+                        java.util.Map<String, List<Shift>> workShiftsByDate = new java.util.LinkedHashMap<>();
+                        java.util.Set<String> allIncomingDates = new java.util.LinkedHashSet<>();
+                        java.util.Set<String> seenShiftKeys = new java.util.HashSet<>();
 
+                        for (Shift incoming : userShifts) {
+                            if (incoming == null) continue;
+                            String date = incoming.getDate();
+                            if (date == null || date.trim().isEmpty()) continue;
+                            date = date.trim();
+                            allIncomingDates.add(date);
+
+                            boolean incomingIsShift = incoming.getStartTime() != null && !incoming.getStartTime().trim().isEmpty()
+                                    && incoming.getEndTime() != null && !incoming.getEndTime().trim().isEmpty();
+                            if (incomingIsShift) {
+                                if (GlobalShift.SOURCE_UNKNOWN.equals(incoming.getSourceType())
+                                        && !GlobalShift.SOURCE_UNKNOWN.equals(sourceType)) {
+                                    incoming.setSourceType(sourceType);
+                                }
+                                if ((incoming.getSourceId() == null || incoming.getSourceId().isEmpty())
+                                        && parseResult.getSourceId() != null) {
+                                    incoming.setSourceId(parseResult.getSourceId());
+                                }
+                                String key = date + "|" + incoming.getStartTime().trim() + "|"
+                                        + incoming.getEndTime().trim() + "|"
+                                        + (incoming.getCategory() != null ? incoming.getCategory().trim() : "");
+                                if (seenShiftKeys.add(key)) {
+                                    workShiftsByDate.computeIfAbsent(date, k -> new ArrayList<>()).add(incoming);
+                                }
+                            }
+                        }
+
+                        for (String date : allIncomingDates) {
+                            List<Shift> incomingForDay = workShiftsByDate.get(date);
                             List<Shift> existing = shiftRepository.getShiftsByDateSync(date);
 
-                            boolean hasManual = false;
-                            for (Shift e : existing) {
-                                if (e.isManual()) { hasManual = true; break; }
+                            boolean hasManualWolne = false;
+                            int manualWorkCount = 0;
+                            java.util.Set<String> manualStartTimes = new java.util.HashSet<>();
+                            if (existing != null) {
+                                for (Shift e : existing) {
+                                    if (e != null && e.isManual()) {
+                                        boolean isWolne = "WOLNE".equalsIgnoreCase(e.getCategory())
+                                                || e.getStartTime() == null || e.getStartTime().trim().isEmpty();
+                                        if (isWolne) {
+                                            hasManualWolne = true;
+                                        } else {
+                                            manualWorkCount++;
+                                            manualStartTimes.add(e.getStartTime().trim());
+                                        }
+                                    }
+                                }
                             }
-                            if (hasManual) {
+
+                            if (hasManualWolne) {
+                                Log.d(TAG, "[import upsert] " + date + " - pomijam (ręczne WOLNE chronione)");
+                                counts[1] += (incomingForDay != null && !incomingForDay.isEmpty()) ? incomingForDay.size() : 1;
+                                continue;
+                            }
+
+                            if (incomingForDay == null || incomingForDay.isEmpty()) {
+                                if (manualWorkCount > 0) {
+                                    Log.d(TAG, "[import upsert] " + date + " - pomijam WOLNE (ręczna zmiana chroniona)");
+                                    counts[1]++;
+                                    continue;
+                                }
+                                // W trybie łączonym (!clearExisting) pusty dzień z drugiego pliku nie kasuje istniejącej zmiany
+                                if (!clearExisting && existing != null && !existing.isEmpty()) {
+                                    continue;
+                                }
+                                if (existing != null && !existing.isEmpty()) {
+                                    List<Shift> cancelled = shiftRepository.deleteNonManualShiftsForDateAndSourceInTransaction(date, sourceType);
+                                    if (cancelled != null) notificationsToCancel.addAll(cancelled);
+                                    Log.d(TAG, "[import upsert] " + date + " - WOLNE (skasowano stare ze źródła " + sourceType + ")");
+                                }
+                                continue;
+                            }
+
+                            if (incomingForDay.size() == 1 && manualWorkCount > 0) {
                                 Log.d(TAG, "[import upsert] " + date + " - pomijam (ręczna zmiana chroniona)");
                                 counts[1]++;
                                 continue;
                             }
 
-                            boolean incomingIsShift = incoming.getStartTime() != null && !incoming.getStartTime().isEmpty()
-                                    && incoming.getEndTime() != null && !incoming.getEndTime().isEmpty();
-
-                            // W trybie łączonym (!clearExisting) pusty dzień z drugiego pliku nie kasuje istniejącej zmiany
-                            if (!incomingIsShift && !clearExisting && !existing.isEmpty()) {
-                                continue;
+                            if (existing != null && !existing.isEmpty()) {
+                                List<Shift> cancelled = shiftRepository.deleteNonManualShiftsForDateAndSourceInTransaction(date, sourceType);
+                                if (cancelled != null) notificationsToCancel.addAll(cancelled);
+                                Log.d(TAG, "[import upsert] " + date + " - usunięto " + (cancelled != null ? cancelled.size() : 0) + " starych wpisów źródła " + sourceType);
                             }
 
-                            if (!existing.isEmpty()) {
-                                shiftRepository.deleteNonManualShiftsForDate(date);
-                                Log.d(TAG, "[import upsert] " + date + " - usunięto " + existing.size() + " starych wpisów");
-                            }
-
-                            if (incomingIsShift) {
+                            for (Shift incoming : incomingForDay) {
+                                String cleanStart = incoming.getStartTime() != null ? incoming.getStartTime().trim() : "";
+                                if (manualStartTimes.contains(cleanStart)) {
+                                    Log.d(TAG, "[import upsert] " + date + " " + cleanStart + " - pomijam (ręczna zmiana chroniona)");
+                                    counts[1]++;
+                                    continue;
+                                }
                                 shiftRepository.insertSync(incoming);
                                 counts[0]++;
                                 Log.d(TAG, "[import upsert] " + date + " - wstawiono " + incoming.getStartTime() + "-" + incoming.getEndTime());
-                            } else {
-                                Log.d(TAG, "[import upsert] " + date + " - WOLNE (skasowano starą, brak wpisu)");
                             }
                         }
                     }
@@ -1435,6 +1534,9 @@ public class MainViewModel extends AndroidViewModel {
                     importLogDao.insert(logEntry);
                 });
 
+                for (Shift cancelled : notificationsToCancel) {
+                    com.asystent.kinowy.notifications.NotificationScheduler.cancelAlarmsForShift(getApplication(), cancelled);
+                }
                 for (GlobalShift oldAlarmGs : alarmsToCancel) {
                     com.asystent.kinowy.alarm.AlarmScheduler.cancelAlarm(getApplication(), oldAlarmGs);
                 }
@@ -1637,13 +1739,47 @@ public class MainViewModel extends AndroidViewModel {
                                                             targetUserName, prefRole, -1, true);
                                             com.asystent.kinowy.parsers.ScheduleParseResult autoResult =
                                                     autoParser.parse(new ByteArrayInputStream(fileBytes), opts);
+                                            String gmailSourceId = "GMAIL_" + index;
 
                                             if (autoResult != null && autoResult.getAllGlobalShifts() != null
                                                     && !autoResult.getAllGlobalShifts().isEmpty()) {
-                                                com.asystent.kinowy.db.AppDatabase.getInstance(getApplication()).runInTransaction(() -> {
-                                                    clearNonManualGlobalShiftsForImport(autoResult);
-                                                    globalShiftDao.insertAllSafe(autoResult.getAllGlobalShifts());
-                                                });
+                                                String resolvedSourceType = resolveImportSourceType(autoResult);
+                                                autoResult.setSourceId(gmailSourceId);
+                                                for (GlobalShift gs : autoResult.getAllGlobalShifts()) {
+                                                    if (gs != null) {
+                                                        if (GlobalShift.SOURCE_UNKNOWN.equals(gs.getSourceType())
+                                                                && !GlobalShift.SOURCE_UNKNOWN.equals(resolvedSourceType)) {
+                                                            gs.setSourceType(resolvedSourceType);
+                                                        }
+                                                        gs.setSourceId(gmailSourceId);
+                                                    }
+                                                }
+                                                if (autoResult.getTargetUserShifts() != null) {
+                                                    for (Shift s : autoResult.getTargetUserShifts()) {
+                                                        if (s != null) {
+                                                            if (GlobalShift.SOURCE_UNKNOWN.equals(s.getSourceType())
+                                                                    && !GlobalShift.SOURCE_UNKNOWN.equals(resolvedSourceType)) {
+                                                                s.setSourceType(resolvedSourceType);
+                                                            }
+                                                            s.setSourceId(gmailSourceId);
+                                                        }
+                                                    }
+                                                }
+
+                                                java.util.List<GlobalShift> alarmsToCancel = new java.util.ArrayList<>();
+                                                java.util.List<GlobalShift> alarmsToSchedule = new java.util.ArrayList<>();
+                                                String currentUserName = resolveCurrentUserName();
+                                                com.asystent.kinowy.db.AppDatabase.getInstance(getApplication()).runInTransaction(() ->
+                                                        syncGlobalShiftsInTransaction(
+                                                                autoResult, resolvedSourceType, currentUserName, true,
+                                                                alarmsToCancel, alarmsToSchedule)
+                                                );
+                                                for (GlobalShift oldAlarmGs : alarmsToCancel) {
+                                                    com.asystent.kinowy.alarm.AlarmScheduler.cancelAlarm(getApplication(), oldAlarmGs);
+                                                }
+                                                for (GlobalShift currentGs : alarmsToSchedule) {
+                                                    com.asystent.kinowy.alarm.AlarmScheduler.scheduleOneOffAlarm(getApplication(), currentGs);
+                                                }
                                                 if (autoResult.getDetectedEmployees() != null && !autoResult.getDetectedEmployees().isEmpty()) {
                                                     for (ActiveEmployee emp : autoResult.getDetectedEmployees()) {
                                                         ActiveEmployee existing = employeeDao.getEmployeeByName(emp.getName());
@@ -1673,7 +1809,14 @@ public class MainViewModel extends AndroidViewModel {
 
                                                 InputStream inputStream = new ByteArrayInputStream(fileBytes);
                                                 List<Shift> parsed = excelParsingService.parseSchedule(inputStream, targetUserName);
-                                                accumulatedShifts.addAll(parsed);
+                                                if (parsed != null) {
+                                                    for (Shift s : parsed) {
+                                                        if (s != null) {
+                                                            s.setSourceId(gmailSourceId);
+                                                        }
+                                                    }
+                                                    accumulatedShifts.addAll(parsed);
+                                                }
                                             }
                                         } catch (Exception e) {
                                             Log.e(TAG, "Błąd parsowania pliku " + index, e);
@@ -1714,7 +1857,6 @@ public class MainViewModel extends AndroidViewModel {
         executor.execute(() -> {
             try {
                 final List<Shift> currentDbShifts = shiftRepository.getAllShiftsSync();
-                List<Shift> finalShifts = new ArrayList<>();
                 List<Shift> keptManualShifts = new ArrayList<>();
 
                 // 1. ZATRZYMUJEMY RĘCZNE ZMIANY (zastępstwa, edycje)
@@ -1725,42 +1867,105 @@ public class MainViewModel extends AndroidViewModel {
                         }
                     }
                 }
-                finalShifts.addAll(keptManualShifts);
 
-                // 2. FILTRUJEMY DUPLIKATY Z EXCELA (Nowszy mail wygrywa)
-                java.util.Map<String, Shift> uniqueExcelShifts = new java.util.HashMap<>();
-                for (Shift parsed : allParsedShifts) {
-                    if (!uniqueExcelShifts.containsKey(parsed.getDate())) {
-                        uniqueExcelShifts.put(parsed.getDate(), parsed);
+                // 2. FILTRUJEMY DUPLIKATY Z EXCELA (Nowszy mail wygrywa per-date, ale zachowuje wszystkie zmiany z tego pliku w danym dniu)
+                java.util.Map<String, String> winningSourceIdByDate = new java.util.HashMap<>();
+                if (allParsedShifts != null) {
+                    for (Shift parsed : allParsedShifts) {
+                        if (parsed == null || parsed.getDate() == null || parsed.getDate().trim().isEmpty()) continue;
+                        String date = parsed.getDate().trim();
+                        String srcId = (parsed.getSourceId() != null && !parsed.getSourceId().isEmpty())
+                                ? parsed.getSourceId() : "LEGACY";
+                        if (!winningSourceIdByDate.containsKey(date)) {
+                            winningSourceIdByDate.put(date, srcId);
+                        }
                     }
                 }
 
-                // 3. ŁĄCZYMY EXCELA Z ISTNIEJĄCYMI ZMIANAMI (bez kasowania zmian z innych źródeł, np. ze zdjęcia OCR)
-                for (Shift excelShift : uniqueExcelShifts.values()) {
-                    String date = excelShift.getDate();
-                    if (date == null || date.isEmpty()) continue;
+                java.util.Map<String, List<Shift>> winningWorkShiftsByDate = new java.util.LinkedHashMap<>();
+                java.util.Map<String, String> sourceTypeByDate = new java.util.HashMap<>();
+                java.util.Set<String> allWinningDates = new java.util.LinkedHashSet<>();
+                java.util.Set<String> seenShiftKeys = new java.util.HashSet<>();
 
-                    boolean conflict = false;
-                    for (Shift manualShift : keptManualShifts) {
-                        if (manualShift.getDate() != null && manualShift.getDate().equals(date)) {
-                            conflict = true;
-                            break;
+                if (allParsedShifts != null) {
+                    for (Shift parsed : allParsedShifts) {
+                        if (parsed == null || parsed.getDate() == null || parsed.getDate().trim().isEmpty()) continue;
+                        String date = parsed.getDate().trim();
+                        String srcId = (parsed.getSourceId() != null && !parsed.getSourceId().isEmpty())
+                                ? parsed.getSourceId() : "LEGACY";
+                        if (!srcId.equals(winningSourceIdByDate.get(date))) continue;
+
+                        allWinningDates.add(date);
+                        String srcType = (parsed.getSourceType() != null && !parsed.getSourceType().trim().isEmpty())
+                                ? parsed.getSourceType() : GlobalShift.SOURCE_UNKNOWN;
+                        sourceTypeByDate.putIfAbsent(date, srcType);
+                        if (GlobalShift.SOURCE_UNKNOWN.equals(sourceTypeByDate.get(date))
+                                && !GlobalShift.SOURCE_UNKNOWN.equals(srcType)) {
+                            sourceTypeByDate.put(date, srcType);
+                        }
+
+                        boolean isWorkShift = parsed.getStartTime() != null && !parsed.getStartTime().trim().isEmpty()
+                                && parsed.getEndTime() != null && !parsed.getEndTime().trim().isEmpty();
+                        if (isWorkShift) {
+                            String key = date + "|" + parsed.getStartTime().trim() + "|"
+                                    + parsed.getEndTime().trim() + "|"
+                                    + (parsed.getCategory() != null ? parsed.getCategory().trim() : "");
+                            if (seenShiftKeys.add(key)) {
+                                winningWorkShiftsByDate.computeIfAbsent(date, k -> new ArrayList<>()).add(parsed);
+                            }
                         }
                     }
-                    if (!conflict) {
-                        boolean isWorkShift = excelShift.getStartTime() != null && !excelShift.getStartTime().trim().isEmpty()
-                                && excelShift.getEndTime() != null && !excelShift.getEndTime().trim().isEmpty();
-                        if (isWorkShift) {
-                            shiftRepository.deleteNonManualShiftsForDate(date);
+                }
+
+                // 3. ŁĄCZYMY EXCELA Z ISTNIEJĄCYMI ZMIANAMI w transakcji Room (bez kasowania zmian z innych źródeł, np. OCR)
+                java.util.List<Shift> notificationsToCancel = new java.util.ArrayList<>();
+                String userName = resolveCurrentUserName();
+
+                com.asystent.kinowy.db.AppDatabase.getInstance(getApplication()).runInTransaction(() -> {
+                    for (String date : allWinningDates) {
+                        List<Shift> dayWorkShifts = winningWorkShiftsByDate.get(date);
+                        if (dayWorkShifts == null || dayWorkShifts.isEmpty()) continue;
+
+                        boolean hasManualWolne = false;
+                        int manualWorkCount = 0;
+                        java.util.Set<String> manualStartTimes = new java.util.HashSet<>();
+                        for (Shift manualShift : keptManualShifts) {
+                            if (manualShift.getDate() != null && manualShift.getDate().equals(date)) {
+                                boolean isWolne = "WOLNE".equalsIgnoreCase(manualShift.getCategory())
+                                        || manualShift.getStartTime() == null || manualShift.getStartTime().trim().isEmpty();
+                                if (isWolne) {
+                                    hasManualWolne = true;
+                                } else {
+                                    manualWorkCount++;
+                                    manualStartTimes.add(manualShift.getStartTime().trim());
+                                }
+                            }
+                        }
+
+                        if (hasManualWolne) continue;
+                        if (dayWorkShifts.size() == 1 && manualWorkCount > 0) continue;
+
+                        String effectiveSourceType = sourceTypeByDate.getOrDefault(date, GlobalShift.SOURCE_UNKNOWN);
+                        List<Shift> cancelled = shiftRepository.deleteNonManualShiftsForDateAndSourceInTransaction(
+                                date, effectiveSourceType);
+                        if (cancelled != null) notificationsToCancel.addAll(cancelled);
+
+                        for (Shift excelShift : dayWorkShifts) {
+                            String cleanStart = excelShift.getStartTime() != null ? excelShift.getStartTime().trim() : "";
+                            if (manualStartTimes.contains(cleanStart)) continue;
                             shiftRepository.insertSync(excelShift);
                         }
                     }
+
+                    // 4. Przelicz obsadę na kafelkach na podstawie połączonej tabeli global_shifts
+                    recalculateAllShiftsClosingCrewSync(userName);
+                });
+
+                for (Shift cancelled : notificationsToCancel) {
+                    com.asystent.kinowy.notifications.NotificationScheduler.cancelAlarmsForShift(getApplication(), cancelled);
                 }
 
-                // 4. Przelicz obsadę na kafelkach na podstawie połączonej tabeli global_shifts
-                String userName = resolveCurrentUserName();
-                recalculateAllShiftsClosingCrewSync(userName);
-                finalShifts = shiftRepository.getAllShiftsSync();
+                List<Shift> finalShifts = shiftRepository.getAllShiftsSync();
 
                 com.asystent.kinowy.notifications.NotificationScheduler.scheduleAlarms(
                         getApplication(), finalShifts);

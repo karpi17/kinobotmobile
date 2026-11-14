@@ -48,7 +48,22 @@ public class OcrScheduleParser implements ScheduleParser {
         warnings.add(new ParserWarning(ParserWarning.Type.LOW_CONFIDENCE,
                 "Skaner OCR wyciągnął dane najlepiej jak potrafił. Proszę dokładnie sprawdzić i ewentualnie poprawić godziny zmian w podglądzie."));
 
-        Bitmap bitmap = BitmapFactory.decodeStream(inputStream);
+        byte[] imageBytes;
+        try {
+            imageBytes = readAllBytes(inputStream);
+        } catch (java.io.IOException e) {
+            throw new IllegalArgumentException("Nie można odczytać obrazu z podanego pliku.", e);
+        }
+        BitmapFactory.Options boundsOptions = new BitmapFactory.Options();
+        boundsOptions.inJustDecodeBounds = true;
+        BitmapFactory.decodeByteArray(imageBytes, 0, imageBytes.length, boundsOptions);
+        if (boundsOptions.outWidth <= 0 || boundsOptions.outHeight <= 0) {
+            throw new IllegalArgumentException("Nie można odczytać obrazu z podanego pliku.");
+        }
+
+        BitmapFactory.Options decodeOptions = new BitmapFactory.Options();
+        decodeOptions.inSampleSize = calculateOcrInSampleSize(boundsOptions.outWidth, boundsOptions.outHeight);
+        Bitmap bitmap = BitmapFactory.decodeByteArray(imageBytes, 0, imageBytes.length, decodeOptions);
         if (bitmap == null) {
             throw new IllegalArgumentException("Nie można odczytać obrazu z podanego pliku.");
         }
@@ -57,6 +72,8 @@ public class OcrScheduleParser implements ScheduleParser {
         // WhatsApp mocno kompresuje zdjęcia (225kB, 1205x741 → tekst ~15px).
         // Skalujemy obraz 2.5x jeśli tekst może być za mały.
         bitmap = preprocessBitmapForOcr(bitmap);
+        final int imageWidth = bitmap.getWidth();
+        final int imageHeight = bitmap.getHeight();
 
         InputImage image = InputImage.fromBitmap(bitmap, 0);
         TextRecognizer recognizer = TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS);
@@ -66,6 +83,9 @@ public class OcrScheduleParser implements ScheduleParser {
             result = Tasks.await(recognizer.process(image));
         } finally {
             recognizer.close();
+            if (bitmap != null && !bitmap.isRecycled()) {
+                bitmap.recycle();
+            }
         }
 
         // 1. Zbieranie wszystkich linii tekstu
@@ -74,7 +94,7 @@ public class OcrScheduleParser implements ScheduleParser {
             allLines.addAll(block.getLines());
         }
 
-        Log.d(TAG, "OCR wyodrębnił " + allLines.size() + " linii z obrazu (wymiary: " + bitmap.getWidth() + "x" + bitmap.getHeight() + "):");
+        Log.d(TAG, "OCR wyodrębnił " + allLines.size() + " linii z obrazu (wymiary: " + imageWidth + "x" + imageHeight + "):");
         for (int idx = 0; idx < allLines.size(); idx++) {
             Log.d(TAG, "  [OCR Line " + idx + "] '" + allLines.get(idx).getText() + "' bbox: " + allLines.get(idx).getBoundingBox());
         }
@@ -206,6 +226,8 @@ public class OcrScheduleParser implements ScheduleParser {
             }
         }
 
+        String ocrSourceId = "OCR:" + String.format(Locale.US, "%04d-%02d", currentYear, monthValue);
+
         Map<String, List<Shift>> scheduleByName = new LinkedHashMap<>();
 
         List<String> allDates = new ArrayList<>();
@@ -217,6 +239,7 @@ public class OcrScheduleParser implements ScheduleParser {
         String targetRole = options != null ? options.getTargetRole() : null;
         Text.Line targetUserElement = null;
         List<Text.Line> namesRow = null;
+        boolean ambiguousUserMatch = false;
 
         // KROK 1: Szukamy wszystkich wystąpień imienia
         List<Text.Line> nameCandidates = new ArrayList<>();
@@ -248,7 +271,7 @@ public class OcrScheduleParser implements ScheduleParser {
                         List<Text.Line> roleRow = rows.get(rowIndex - 1);
                         Text.Line bestRole = null;
                         int minDiff = Integer.MAX_VALUE;
-                        int roleTolerance = Math.max(260, bitmap.getWidth() / 6);
+                        int roleTolerance = Math.max(260, imageWidth / 6);
                         for (Text.Line roleCell : roleRow) {
                             if (roleCell.getBoundingBox() == null || candidate.getBoundingBox() == null) continue;
                             int diff = Math.abs(roleCell.getBoundingBox().centerX() - candidate.getBoundingBox().centerX());
@@ -267,7 +290,7 @@ public class OcrScheduleParser implements ScheduleParser {
                 }
                 // Fallback 2: jeśli Team Leader nie znaleziony, spróbuj podaną explicit rolę (lub Deputy Manager)
                 if (targetUserElement == null && targetRole != null && !targetRole.isEmpty()) {
-                    int roleTolerance = Math.max(260, bitmap.getWidth() / 6);
+                    int roleTolerance = Math.max(260, imageWidth / 6);
                     for (int i = 0; i < nameCandidates.size(); i++) {
                         Text.Line candidate = nameCandidates.get(i);
                         List<Text.Line> cRow = rowCandidates.get(i);
@@ -288,17 +311,21 @@ public class OcrScheduleParser implements ScheduleParser {
                         if (targetUserElement != null) break;
                     }
                 }
-                // Fallback 3: bierzemy pierwszego
+                // Fallback 3: nie przypisuj na ślepo pierwszej pasującej kolumny przy niejednoznacznym imieniu
                 if (targetUserElement == null) {
-                    targetUserElement = nameCandidates.get(0);
                     namesRow = rowCandidates.get(0);
-                    Log.d(TAG, "\u017badna rola nie pasowa\u0142a, fallback na pierwsz\u0105 osob\u0119: " + targetUserElement.getText());
+                    ambiguousUserMatch = true;
+                    warnings.add(new ParserWarning(
+                            ParserWarning.Type.UNKNOWN_NAME,
+                            "Wykryto kilka osób o imieniu \"" + targetUserName + "\", ale żadna rola nie była jednoznaczna — pominięto automatyczne przypisanie Twojej zmiany i zaimportowano wyłącznie obsadę ekipy."
+                    ));
+                    Log.w(TAG, "Niejednoznaczne dopasowanie imienia " + targetUserName + " — pominięto przypisanie zmian użytkownika.");
                 }
             }
         }
 
         // KROK 2: Jeśli nie ma targetUserName (ktoś nie podał imienia w apce), szukamy wiersza z imionami na podstawie ról.
-        if (namesRow == null || targetUserElement == null) {
+        if (namesRow == null) {
             Log.w(TAG, "Nie znaleziono imienia " + targetUserName + " w żadnym wierszu. Szukam wiersza z rolami.");
             for (int i = 0; i < rows.size(); i++) {
                 List<Text.Line> row = rows.get(i);
@@ -344,7 +371,7 @@ public class OcrScheduleParser implements ScheduleParser {
             throw new IllegalArgumentException("Nie wykryto struktury tabeli ani żadnego imienia w zdjęciu grafiku.");
         }
 
-        if (targetUserElement == null) {
+        if (targetUserElement == null && !ambiguousUserMatch) {
             warnings.add(new ParserWarning(
                     ParserWarning.Type.UNKNOWN_NAME,
                     "Brak Twojej kolumny (" + targetUserName + ") w tym zdjęciu grafiku — zaimportowano wyłącznie zmiany ekipy."
@@ -367,7 +394,7 @@ public class OcrScheduleParser implements ScheduleParser {
                 // jak i najbliższy środek w szerszej tolerancji poziomej.
                 String roleSuffix = "";
                 int minDiff = Integer.MAX_VALUE;
-                int roleTolerance = Math.max(260, bitmap.getWidth() / 6);
+                int roleTolerance = Math.max(260, imageWidth / 6);
                 for (Text.Line roleCell : roleRow) {
                     if (roleCell.getBoundingBox() == null || nameElement.getBoundingBox() == null) continue;
                     int nameCenterX = nameElement.getBoundingBox().centerX();
@@ -566,6 +593,8 @@ public class OcrScheduleParser implements ScheduleParser {
                 if (info.isShift) {
                     GlobalShift gs = new GlobalShift(empName, dateStr, info.startTime, info.endTime, info.category);
                     gs.setManuallyEdited(false);
+                    gs.setSourceType(GlobalShift.SOURCE_OCR);
+                    gs.setSourceId(ocrSourceId);
                     allGlobalShifts.add(gs);
 
                     String effDesc = (info.description != null && !info.description.isEmpty()) ? info.description : info.category;
@@ -577,6 +606,8 @@ public class OcrScheduleParser implements ScheduleParser {
                         );
                         userShift.setClosingShift(info.isClosingShift);
                         userShift.setClosingCrew("");
+                        userShift.setSourceType(GlobalShift.SOURCE_OCR);
+                        userShift.setSourceId(ocrSourceId);
                         
                         boolean alreadyHasShift = false;
                         for (Shift s : targetUserShifts) {
@@ -598,6 +629,8 @@ public class OcrScheduleParser implements ScheduleParser {
                         );
                         empShift.setClosingShift(info.isClosingShift);
                         empShift.setClosingCrew("");
+                        empShift.setSourceType(GlobalShift.SOURCE_OCR);
+                        empShift.setSourceId(ocrSourceId);
                         if (scheduleByName.containsKey(empName)) {
                             scheduleByName.get(empName).add(empShift);
                         }
@@ -605,6 +638,8 @@ public class OcrScheduleParser implements ScheduleParser {
                 } else if (isTargetUser) {
                      Shift userShift = new Shift(dateStr, "", "", "WOLNE", false, false, "WOLNE");
                      userShift.setClosingCrew("");
+                     userShift.setSourceType(GlobalShift.SOURCE_OCR);
+                     userShift.setSourceId(ocrSourceId);
                      targetUserShifts.add(userShift);
                      String n = uniqueNamesMap.containsKey(targetUserElement) ? uniqueNamesMap.get(targetUserElement) : targetUserElement.getText().trim();
                      if (scheduleByName.containsKey(n)) scheduleByName.get(n).add(userShift);
@@ -624,6 +659,8 @@ public class OcrScheduleParser implements ScheduleParser {
                 Log.d(TAG, "[" + dateStr + "] KACPER WOLNE — rawText='(brak komórki OCR)'");
                 Shift userShift = new Shift(dateStr, "", "", "WOLNE", false, false, "WOLNE");
                 userShift.setClosingCrew("");
+                userShift.setSourceType(GlobalShift.SOURCE_OCR);
+                userShift.setSourceId(ocrSourceId);
                 targetUserShifts.add(userShift);
                 String n = uniqueNamesMap.containsKey(targetUserElement) ? uniqueNamesMap.get(targetUserElement) : targetUserElement.getText().trim();
                 if (scheduleByName.containsKey(n)) scheduleByName.get(n).add(userShift);
@@ -675,6 +712,8 @@ public class OcrScheduleParser implements ScheduleParser {
         }
         parseResult.setTargetUserShifts(targetUserShifts);
         parseResult.setDetectedEmployees(detectedEmployees);
+        parseResult.setSourceType(GlobalShift.SOURCE_OCR);
+        parseResult.setSourceId(ocrSourceId);
 
         int shiftCount = targetUserShifts.size();
         Log.d(TAG, "============ PODSUMOWANIE PARSOWANIA OCR ============");
@@ -773,8 +812,34 @@ public class OcrScheduleParser implements ScheduleParser {
         if (scaled != original && !scaled.isRecycled()) {
             scaled.recycle();
         }
+        if (result != original && !original.isRecycled()) {
+            original.recycle();
+        }
 
         return result;
+    }
+
+    private static byte[] readAllBytes(java.io.InputStream inputStream) throws java.io.IOException {
+        if (inputStream == null) {
+            throw new java.io.IOException("Pusty strumień obrazu");
+        }
+        java.io.ByteArrayOutputStream buffer = new java.io.ByteArrayOutputStream();
+        byte[] chunk = new byte[8192];
+        int read;
+        while ((read = inputStream.read(chunk)) != -1) {
+            buffer.write(chunk, 0, read);
+        }
+        return buffer.toByteArray();
+    }
+
+    private static int calculateOcrInSampleSize(int width, int height) {
+        int inSampleSize = 1;
+        while ((width / inSampleSize) > 4000
+                || (height / inSampleSize) > 4000
+                || ((long) (width / inSampleSize) * (height / inSampleSize)) > 12_000_000L) {
+            inSampleSize *= 2;
+        }
+        return inSampleSize;
     }
 
     /**

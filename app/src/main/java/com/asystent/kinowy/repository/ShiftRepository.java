@@ -101,6 +101,10 @@ public class ShiftRepository {
      */
     public void insert(Shift shift) {
         executor.execute(() -> {
+            if (shift != null && shift.isManual()
+                    && com.asystent.kinowy.models.GlobalShift.SOURCE_UNKNOWN.equals(shift.getSourceType())) {
+                shift.setSourceType(com.asystent.kinowy.models.GlobalShift.SOURCE_MANUAL);
+            }
             shiftDao.insert(shift);
             com.asystent.kinowy.widget.ShiftWidgetProvider.triggerUpdate(application);
             com.asystent.kinowy.widget.ShiftStackWidgetProvider.triggerUpdate(application);
@@ -113,6 +117,10 @@ public class ShiftRepository {
      */
     public void update(Shift shift) {
         executor.execute(() -> {
+            if (shift != null && shift.isManual()
+                    && com.asystent.kinowy.models.GlobalShift.SOURCE_UNKNOWN.equals(shift.getSourceType())) {
+                shift.setSourceType(com.asystent.kinowy.models.GlobalShift.SOURCE_MANUAL);
+            }
             shiftDao.update(shift);
             NotificationScheduler.rescheduleForShift(application, shift);
             com.asystent.kinowy.widget.ShiftWidgetProvider.triggerUpdate(application);
@@ -130,9 +138,8 @@ public class ShiftRepository {
                 AppDatabase db = AppDatabase.getInstance(application);
                 String userName = application.getSharedPreferences("asystent_kinowy_prefs", android.content.Context.MODE_PRIVATE)
                         .getString("user_name", "");
-                com.asystent.kinowy.models.GlobalShift gs = userName.isEmpty()
-                        ? db.globalShiftDao().getShiftByDateAndStart(shift.getDate(), shift.getStartTime())
-                        : db.globalShiftDao().getShiftByDateStartAndUser(shift.getDate(), shift.getStartTime(), userName);
+                com.asystent.kinowy.models.GlobalShift gs = db.globalShiftDao()
+                        .findUserShiftForDateAndStart(shift.getDate(), shift.getStartTime(), userName != null ? userName.trim() : "");
                 if (gs != null && gs.isHasAlarm()) {
                     com.asystent.kinowy.alarm.AlarmScheduler.cancelAlarm(application, gs);
                     gs.setHasAlarm(false);
@@ -207,5 +214,15 @@ public class ShiftRepository {
             }
         }
         return shiftDao.deleteNonManualShiftsForDate(date);
+    }
+
+    /**
+     * Usuwa nieręczne zmiany dla daty i źródła wyłącznie w warstwie DB (wewnątrz transakcji Room).
+     * Anulowanie powiadomień zwracanych rekordów należy wykonać po zatwierdzeniu transakcji.
+     */
+    public List<Shift> deleteNonManualShiftsForDateAndSourceInTransaction(String date, String sourceType) {
+        List<Shift> existing = shiftDao.getNonManualShiftsForDateAndSourceSync(date, sourceType);
+        shiftDao.deleteNonManualShiftsForDateAndSource(date, sourceType);
+        return existing != null ? existing : java.util.Collections.emptyList();
     }
 }

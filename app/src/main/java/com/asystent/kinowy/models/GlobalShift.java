@@ -62,6 +62,20 @@ public class GlobalShift {
     @ColumnInfo(name = "alarm_offset_minutes", defaultValue = "0")
     private int alarmOffsetMinutes; // minuty wyprzedzenia przed startTime
 
+    public static final String SOURCE_UNKNOWN = "UNKNOWN";
+    public static final String SOURCE_MANUAL = "MANUAL";
+    public static final String SOURCE_OCR = "OCR";
+    public static final String SOURCE_EXCEL_OFFICE = "EXCEL_OFFICE";
+    public static final String SOURCE_EXCEL_STAFF = "EXCEL_STAFF";
+
+    @NonNull
+    @ColumnInfo(name = "source_type", defaultValue = "'UNKNOWN'")
+    private String sourceType = SOURCE_UNKNOWN;
+
+    @NonNull
+    @ColumnInfo(name = "source_id", defaultValue = "''")
+    private String sourceId = "";
+
     // ─── Konstruktor ─────────────────────────────────────────────────────
 
     public GlobalShift(@NonNull String name, @NonNull String date,
@@ -75,6 +89,8 @@ public class GlobalShift {
         this.isDeleted = false;
         this.hasAlarm = false;
         this.alarmOffsetMinutes = 0;
+        this.sourceType = SOURCE_UNKNOWN;
+        this.sourceId = "";
     }
 
     // ─── Gettery / Settery ───────────────────────────────────────────────
@@ -110,4 +126,16 @@ public class GlobalShift {
 
     public int getAlarmOffsetMinutes() { return alarmOffsetMinutes; }
     public void setAlarmOffsetMinutes(int alarmOffsetMinutes) { this.alarmOffsetMinutes = alarmOffsetMinutes; }
+
+    @NonNull
+    public String getSourceType() { return sourceType != null ? sourceType : SOURCE_UNKNOWN; }
+    public void setSourceType(String sourceType) {
+        this.sourceType = (sourceType != null && !sourceType.trim().isEmpty()) ? sourceType.trim() : SOURCE_UNKNOWN;
+    }
+
+    @NonNull
+    public String getSourceId() { return sourceId != null ? sourceId : ""; }
+    public void setSourceId(String sourceId) {
+        this.sourceId = sourceId != null ? sourceId.trim() : "";
+    }
 }

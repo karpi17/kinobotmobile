@@ -168,4 +168,31 @@ public class BhpGuardTest {
         }
         assertEquals(Collections.singletonList("2026-08-07"), overtimeDates);
     }
+
+    @Test
+    public void checkSchedule_sundayNightShiftAcrossIsoYearBoundary_splitsHoursCorrectly() {
+        // 2025-W52: pn-czw (4 * 10h = 40h) + niedziela 2025-12-28 17:00-02:00 (+7h przed północą = 47h <= 48h)
+        // 2026-W01: +2h po północy z niedzieli + 47h w tygodniu = 49h (> 48h => OVERTIME w 2026-01-02)
+        List<Shift> shifts = Arrays.asList(
+                new Shift("2025-12-22", "09:00", "19:00", "Bar", true, false, "BAR"),
+                new Shift("2025-12-23", "09:00", "19:00", "Bar", true, false, "BAR"),
+                new Shift("2025-12-24", "09:00", "19:00", "Bar", true, false, "BAR"),
+                new Shift("2025-12-25", "09:00", "19:00", "Bar", true, false, "BAR"),
+                new Shift("2025-12-28", "17:00", "02:00", "Zamek", true, false, "ZAMEK"),
+                new Shift("2025-12-29", "14:00", "22:00", "Bar", true, false, "BAR"),
+                new Shift("2025-12-30", "12:00", "22:00", "Bar", true, false, "BAR"),
+                new Shift("2025-12-31", "12:00", "22:00", "Bar", true, false, "BAR"),
+                new Shift("2026-01-01", "12:00", "22:00", "Bar", true, false, "BAR"),
+                new Shift("2026-01-02", "12:00", "21:00", "Bar", true, false, "BAR")
+        );
+
+        List<BhpAlert> alerts = BhpGuard.checkSchedule(shifts);
+        List<String> overtimeDates = new java.util.ArrayList<>();
+        for (BhpAlert a : alerts) {
+            if ("OVERTIME".equals(a.getType())) {
+                overtimeDates.add(a.getDate());
+            }
+        }
+        assertEquals(Collections.singletonList("2026-01-02"), overtimeDates);
+    }
 }

@@ -141,11 +141,12 @@ public class NewFormatExcelParserTest {
         assertFalse(badMinute.isShift);
 
         NewFormatExcelParser.ParsedShiftInfo badClose = parser.parseShiftText("close od 29");
-        assertTrue(badClose.isShift);
-        assertEquals("17:00", badClose.startTime);
+        assertFalse(badClose.isShift);
 
         NewFormatExcelParser.ParsedShiftInfo badOpen = parser.parseShiftText("open do 25:75");
-        assertTrue(badOpen.isShift);
-        assertEquals("17:00", badOpen.endTime);
+        assertFalse(badOpen.isShift);
+
+        NewFormatExcelParser.ParsedShiftInfo badMarathon = parser.parseShiftText("maraton od 29");
+        assertFalse(badMarathon.isShift);
     }
 }

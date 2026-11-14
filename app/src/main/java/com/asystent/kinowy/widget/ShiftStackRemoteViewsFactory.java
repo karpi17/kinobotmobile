@@ -124,12 +124,8 @@ class ShiftStackRemoteViewsFactory implements RemoteViewsService.RemoteViewsFact
         // Alarm icon
         boolean hasAlarm = false;
         try {
-            GlobalShift gs = (userName != null && !userName.trim().isEmpty())
-                    ? globalShiftDao.getShiftByDateStartAndUser(shift.getDate(), shift.getStartTime(), userName.trim())
-                    : globalShiftDao.getShiftByDateAndStart(shift.getDate(), shift.getStartTime());
-            if (gs == null && userName != null && !userName.trim().isEmpty()) {
-                gs = globalShiftDao.getShiftByDateStartAndUser(shift.getDate(), shift.getStartTime(), "Użytkownik");
-            }
+            GlobalShift gs = globalShiftDao.findUserShiftForDateAndStart(
+                    shift.getDate(), shift.getStartTime(), userName != null ? userName.trim() : "");
             hasAlarm = gs != null && gs.isHasAlarm();
         } catch (Exception ignored) {}
         rv.setViewVisibility(R.id.widget_stack_alarm, hasAlarm ? View.VISIBLE : View.GONE);

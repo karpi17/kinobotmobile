@@ -135,6 +135,18 @@ public class NewFormatExcelParser implements ScheduleParser {
             throw new IllegalArgumentException("Nie znaleziono kolumn z pracownikami w pliku.");
         }
 
+        boolean hasNonLeadership = false;
+        for (EmployeeHeader emp : employees) {
+            if (!isLeadershipPosition(emp.position)) {
+                hasNonLeadership = true;
+                break;
+            }
+        }
+        final String sourceType = hasNonLeadership
+                ? GlobalShift.SOURCE_EXCEL_STAFF
+                : GlobalShift.SOURCE_EXCEL_OFFICE;
+        final String sourceId = sourceType + ":" + String.format(Locale.US, "%04d-%02d", currentYear, monthValue);
+
         String targetUserName = options != null ? options.getTargetUserName() : "Kacper";
         String targetRole = options != null ? options.getTargetRole() : null;
         EmployeeHeader targetUserCol = findTargetUserColumn(employees, targetUserName, targetRole);
@@ -198,6 +210,8 @@ public class NewFormatExcelParser implements ScheduleParser {
                             effCategory
                     );
                     gs.setManuallyEdited(false);
+                    gs.setSourceType(sourceType);
+                    gs.setSourceId(sourceId);
                     allGlobalShifts.add(gs);
 
                     // Wszyscy koledzy pracujący w danym dniu (poza kolumną samego użytkownika)
@@ -214,6 +228,8 @@ public class NewFormatExcelParser implements ScheduleParser {
                         );
                         empShift.setClosingShift(info.isClosingShift);
                         empShift.setClosingCrew("");
+                        empShift.setSourceType(sourceType);
+                        empShift.setSourceId(sourceId);
                         List<Shift> empList = scheduleByName.get(emp.name);
                         if (empList != null) {
                             empList.add(empShift);
@@ -258,6 +274,8 @@ public class NewFormatExcelParser implements ScheduleParser {
                             userCat
                     );
                     userShift.setClosingShift(info.isClosingShift);
+                    userShift.setSourceType(sourceType);
+                    userShift.setSourceId(sourceId);
 
                     List<GlobalShift> otherShifts = dailyOtherGlobalShiftsMap.get(dateStr);
                     String overlappingCrew = com.asystent.kinowy.utils.ShiftUtils.buildOverlappingCrewString(
@@ -278,6 +296,8 @@ public class NewFormatExcelParser implements ScheduleParser {
                             "WOLNE"
                     );
                     userShift.setClosingCrew("");
+                    userShift.setSourceType(sourceType);
+                    userShift.setSourceId(sourceId);
                     targetUserShifts.add(userShift);
                     scheduleByName.get(targetUserCol.name).add(userShift);
                 }
@@ -308,6 +328,8 @@ public class NewFormatExcelParser implements ScheduleParser {
         );
         result.setTargetUserShifts(targetUserShifts);
         result.setDetectedEmployees(detectedEmployees);
+        result.setSourceType(sourceType);
+        result.setSourceId(sourceId);
 
         Log.d(TAG, "============ PODSUMOWANIE PARSOWANIA EXCEL ============");
         Log.d(TAG, "Wykryte osoby (" + employees.size() + "): " + foundNames.toString());
@@ -710,10 +732,11 @@ public class NewFormatExcelParser implements ScheduleParser {
         if (closeOdMatcher.find()) {
             int startHour = Integer.parseInt(closeOdMatcher.group(1));
             int startMin = closeOdMatcher.group(2) != null ? Integer.parseInt(closeOdMatcher.group(2)) : 0;
-            if (startHour >= 0 && startHour <= 23 && startMin >= 0 && startMin <= 59) {
-                String startTime = String.format(Locale.US, "%02d:%02d", startHour, startMin);
-                return new ParsedShiftInfo(startTime, "01:00", true, "ZAMEK", "ZAMEK");
+            if (!(startHour >= 0 && startHour <= 23 && startMin >= 0 && startMin <= 59)) {
+                return new ParsedShiftInfo(false);
             }
+            String startTime = String.format(Locale.US, "%02d:%02d", startHour, startMin);
+            return new ParsedShiftInfo(startTime, "01:00", true, "ZAMEK", "ZAMEK");
         }
 
         // 2b. open do HH (np. "open do 16", "open do 15:30")
@@ -721,10 +744,11 @@ public class NewFormatExcelParser implements ScheduleParser {
         if (openDoMatcher.find()) {
             int endHour = Integer.parseInt(openDoMatcher.group(1));
             int endMin = openDoMatcher.group(2) != null ? Integer.parseInt(openDoMatcher.group(2)) : 0;
-            if (endHour >= 0 && endHour <= 23 && endMin >= 0 && endMin <= 59) {
-                String endTime = String.format(Locale.US, "%02d:%02d", endHour, endMin);
-                return new ParsedShiftInfo("09:00", endTime, false, "OPEN", "OPEN");
+            if (!(endHour >= 0 && endHour <= 23 && endMin >= 0 && endMin <= 59)) {
+                return new ParsedShiftInfo(false);
             }
+            String endTime = String.format(Locale.US, "%02d:%02d", endHour, endMin);
+            return new ParsedShiftInfo("09:00", endTime, false, "OPEN", "OPEN");
         }
 
         // 2c. Zakres HH-HH (np. "14-22", "12.30-20.30", "10/18", "8 12-20 8", "TMS paczki 17–22")
@@ -736,13 +760,16 @@ public class NewFormatExcelParser implements ScheduleParser {
             int endHour = Integer.parseInt(rangeMatcher.group(3));
             int endMin = rangeMatcher.group(4) != null ? Integer.parseInt(rangeMatcher.group(4)) : 0;
 
-            // Walidacja zakresu godzin (0..23) i minut (0..59) oraz odrzucenie fałszywych rang
-            // Prawidłowe godziny pracy: start >= 6, end >= 12 LUB end <= 5 (nocna)
+            // Walidacja zakresu godzin (0..23) i minut (0..59)
             boolean validTimeBounds = startHour >= 0 && startHour <= 23
                     && endHour >= 0 && endHour <= 23
                     && startMin >= 0 && startMin <= 59
                     && endMin >= 0 && endMin <= 59;
-            boolean validRange = validTimeBounds && (startHour >= 6 && (endHour >= 12 || endHour <= 5));
+            if (!validTimeBounds) {
+                return new ParsedShiftInfo(false);
+            }
+            // Odrzucenie fałszywych rang: prawidłowe godziny pracy start >= 6, end >= 12 LUB end <= 5 (nocna)
+            boolean validRange = (startHour >= 6 && (endHour >= 12 || endHour <= 5));
             if (validRange) {
                 String startTime = String.format(Locale.US, "%02d:%02d", startHour, startMin);
                 String endTime = String.format(Locale.US, "%02d:%02d", endHour, endMin);
@@ -787,19 +814,20 @@ public class NewFormatExcelParser implements ScheduleParser {
             if (mOd.find()) {
                 int h = Integer.parseInt(mOd.group(1));
                 int m = mOd.group(2) != null ? Integer.parseInt(mOd.group(2)) : 0;
-                if (h >= 0 && h <= 23 && m >= 0 && m <= 59) {
-                    int duration = 8;
-                    String rest = lower.substring(mOd.end());
-                    java.util.regex.Matcher mDur = java.util.regex.Pattern.compile("\\b(\\d{1,2})\\b$").matcher(rest);
-                    if (mDur.find()) {
-                        duration = Integer.parseInt(mDur.group(1));
-                    }
-
-                    int endH = (h + duration) % 24;
-                    String startTime = String.format(Locale.US, "%02d:%02d", h, m);
-                    String endTime = String.format(Locale.US, "%02d:%02d", endH, m);
-                    return new ParsedShiftInfo(startTime, endTime, true, "ZAMEK", "ZAMEK");
+                if (!(h >= 0 && h <= 23 && m >= 0 && m <= 59)) {
+                    return new ParsedShiftInfo(false);
                 }
+                int duration = 8;
+                String rest = lower.substring(mOd.end());
+                java.util.regex.Matcher mDur = java.util.regex.Pattern.compile("\\b(\\d{1,2})\\b$").matcher(rest);
+                if (mDur.find()) {
+                    duration = Integer.parseInt(mDur.group(1));
+                }
+
+                int endH = (h + duration) % 24;
+                String startTime = String.format(Locale.US, "%02d:%02d", h, m);
+                String endTime = String.format(Locale.US, "%02d:%02d", endH, m);
+                return new ParsedShiftInfo(startTime, endTime, true, "ZAMEK", "ZAMEK");
             }
             return new ParsedShiftInfo("17:00", "01:00", true, "ZAMEK", "ZAMEK");
         }

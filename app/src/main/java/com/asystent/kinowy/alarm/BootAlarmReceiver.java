@@ -41,11 +41,12 @@ public class BootAlarmReceiver extends BroadcastReceiver {
 
         String action = intent.getAction();
         if (!Intent.ACTION_BOOT_COMPLETED.equals(action)
-                && !"android.intent.action.QUICKBOOT_POWERON".equals(action)) {
+                && !"android.intent.action.QUICKBOOT_POWERON".equals(action)
+                && !"android.app.action.SCHEDULE_EXACT_ALARM_PERMISSION_STATE_CHANGED".equals(action)) {
             return;
         }
 
-        Log.i(TAG, "📱 Boot wykryty — rescheduluję alarmy budzika...");
+        Log.i(TAG, "📱 Reschedule trigger (" + action + ") — rescheduluję alarmy budzika...");
 
         // goAsync() daje nam do ~30s zamiast ~10s na pracę w BroadcastReceiver
         final PendingResult pendingResult = goAsync();
@@ -60,9 +61,7 @@ public class BootAlarmReceiver extends BroadcastReceiver {
                 String userName = appCtx.getSharedPreferences("asystent_kinowy_prefs", Context.MODE_PRIVATE)
                         .getString("user_name", "");
 
-                List<GlobalShift> alarmedShifts = (userName != null && !userName.trim().isEmpty())
-                        ? dao.getShiftsWithAlarmsForUser(userName.trim())
-                        : dao.getShiftsWithAlarms();
+                List<GlobalShift> alarmedShifts = dao.getUserShiftsWithAlarms(userName != null ? userName.trim() : "");
                 Log.i(TAG, "🔍 Znaleziono " + alarmedShifts.size() + " zmian z aktywnym alarmem.");
 
                 int scheduled = 0;

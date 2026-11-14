@@ -21,6 +21,8 @@ public class ScheduleParseResult {
     private final String sourceDescription;
     private List<Shift> targetUserShifts;
     private List<com.asystent.kinowy.models.ActiveEmployee> detectedEmployees = new ArrayList<>();
+    private String sourceType = GlobalShift.SOURCE_UNKNOWN;
+    private String sourceId = "";
 
     /**
      * Tryb importu wybrany przez użytkownika w BottomSheet konfiguracji.
@@ -65,4 +67,15 @@ public class ScheduleParseResult {
 
     public int getClearMode() { return clearMode; }
     public void setClearMode(int clearMode) { this.clearMode = clearMode; }
+
+    public String getSourceType() { return sourceType; }
+    public void setSourceType(String sourceType) {
+        this.sourceType = (sourceType != null && !sourceType.trim().isEmpty())
+                ? sourceType.trim() : GlobalShift.SOURCE_UNKNOWN;
+    }
+
+    public String getSourceId() { return sourceId; }
+    public void setSourceId(String sourceId) {
+        this.sourceId = sourceId != null ? sourceId.trim() : "";
+    }
 }

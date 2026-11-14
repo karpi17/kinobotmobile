@@ -112,36 +112,95 @@ public class BackupManager {
         }
 
         db.runInTransaction(() -> {
-            // 1. Bezpieczna infiltracja Twojego grafiku (Shifts)
+            // 1. Bezpieczna infiltracja i scalanie Twojego grafiku (Shifts)
             List<Shift> existingShifts = db.shiftDao().getAllShiftsSync();
-            Set<String> shiftFingerprints = new HashSet<>();
+            java.util.Map<String, Shift> existingByKey = new java.util.HashMap<>();
             for (Shift s : existingShifts) {
-                shiftFingerprints.add(generateShiftKey(s));
+                existingByKey.put(generateShiftKey(s), s);
             }
             int addedShifts = 0;
             int skippedShifts = 0;
             for (Shift s : backup.getShifts()) {
+                s.setSourceType(s.getSourceType());
+                s.setSourceId(s.getSourceId());
                 String key = generateShiftKey(s);
-                if (!shiftFingerprints.contains(key)) {
+                Shift existing = existingByKey.get(key);
+                if (existing == null) {
                     // Wyjąć sztucznie zaaretowany identyfikator starego auto-increment z SQL-a ze zdmuchniętego pliku
-                    s.setId(0); 
+                    s.setId(0);
                     db.shiftDao().insert(s);
-                    shiftFingerprints.add(key);
+                    existingByKey.put(key, s);
                     addedShifts++;
                 } else {
-                    skippedShifts++;
+                    boolean changed = false;
+                    if (s.isReplacement() && !existing.isReplacement()) {
+                        existing.setReplacement(true);
+                        changed = true;
+                    }
+                    if (s.isManual() && !existing.isManual()) {
+                        existing.setManual(true);
+                        changed = true;
+                    }
+                    if (s.isClosingShift() && !existing.isClosingShift()) {
+                        existing.setClosingShift(true);
+                        changed = true;
+                    }
+                    if ((existing.getClosingCrew() == null || existing.getClosingCrew().trim().isEmpty())
+                            && s.getClosingCrew() != null && !s.getClosingCrew().trim().isEmpty()) {
+                        existing.setClosingCrew(s.getClosingCrew());
+                        changed = true;
+                    }
+                    if (changed) {
+                        db.shiftDao().update(existing);
+                        addedShifts++;
+                    } else {
+                        skippedShifts++;
+                    }
                 }
             }
             summary.setShiftsAdded(addedShifts);
             summary.setShiftsSkipped(skippedShifts);
 
-            // 2. Ekipa wszech-zmian (GlobalShifts - mają unikalny index bezpośednio ze wstrzelaniem IGNORE w bazie)
+            // 2. Ekipa wszech-zmian (GlobalShifts - INSERT OR IGNORE + merge flag przy istniejącym rekordzie)
             int addedGlobal = 0;
             for (GlobalShift gs : backup.getGlobalShifts()) {
                 gs.setId(0);
+                gs.setStartTime(gs.getStartTime());
+                gs.setEndTime(gs.getEndTime());
+                gs.setSourceType(gs.getSourceType());
+                gs.setSourceId(gs.getSourceId());
                 long res = db.globalShiftDao().insertGlobalShift(gs);
                 if (res != -1) {
                     addedGlobal++;
+                } else if (gs.getStartTime() != null && !gs.getStartTime().isEmpty()) {
+                    GlobalShift existing = db.globalShiftDao().getByUniqueKey(
+                            gs.getName(), gs.getDate(), gs.getStartTime(), gs.getEndTime());
+                    if (existing != null) {
+                        boolean changed = false;
+                        if (gs.isHasAlarm() && (!existing.isHasAlarm()
+                                || existing.getAlarmOffsetMinutes() != gs.getAlarmOffsetMinutes())) {
+                            existing.setHasAlarm(true);
+                            existing.setAlarmOffsetMinutes(gs.getAlarmOffsetMinutes());
+                            changed = true;
+                        }
+                        if (gs.isManuallyEdited() && !existing.isManuallyEdited()) {
+                            existing.setManuallyEdited(true);
+                            changed = true;
+                        }
+                        if (gs.isDeleted() && !existing.isDeleted()) {
+                            existing.setDeleted(true);
+                            changed = true;
+                        }
+                        if ((existing.getCategory() == null || "UNKNOWN".equals(existing.getCategory()))
+                                && gs.getCategory() != null && !"UNKNOWN".equals(gs.getCategory())) {
+                            existing.setCategory(gs.getCategory());
+                            changed = true;
+                        }
+                        if (changed) {
+                            db.globalShiftDao().updateGlobalShift(existing);
+                            addedGlobal++;
+                        }
+                    }
                 }
             }
             summary.setGlobalShiftsAdded(addedGlobal);
@@ -247,9 +306,8 @@ public class BackupManager {
             try {
                 String userName = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
                         .getString("user_name", "");
-                List<GlobalShift> activeAlarms = (userName != null && !userName.trim().isEmpty())
-                        ? db.globalShiftDao().getShiftsWithAlarmsForUser(userName.trim())
-                        : db.globalShiftDao().getShiftsWithAlarms();
+                List<GlobalShift> activeAlarms = db.globalShiftDao().getUserShiftsWithAlarms(
+                        userName != null ? userName.trim() : "");
                 if (activeAlarms != null) {
                     for (GlobalShift shift : activeAlarms) {
                         try {

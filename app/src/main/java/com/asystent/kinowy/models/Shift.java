@@ -1,5 +1,6 @@
 package com.asystent.kinowy.models;
 
+import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 import androidx.room.ColumnInfo;
 import androidx.room.Entity;
@@ -46,6 +47,14 @@ public class Shift {
     @ColumnInfo(name = "closing_crew")
     private String closingCrew; // "Ania, Tomek, Michał"
 
+    @NonNull
+    @ColumnInfo(name = "source_type", defaultValue = "'UNKNOWN'")
+    private String sourceType = GlobalShift.SOURCE_UNKNOWN;
+
+    @NonNull
+    @ColumnInfo(name = "source_id", defaultValue = "''")
+    private String sourceId = "";
+
     // --- Konstruktory ---
 
     @Ignore
@@ -68,6 +77,8 @@ public class Shift {
         this.category = category != null ? category : "UNKNOWN";
         this.isClosingShift = false;
         this.closingCrew = null;
+        this.sourceType = GlobalShift.SOURCE_UNKNOWN;
+        this.sourceId = "";
     }
 
     // --- Gettery i Settery ---
@@ -105,6 +116,18 @@ public class Shift {
     @Nullable
     public String getClosingCrew() { return closingCrew; }
     public void setClosingCrew(@Nullable String closingCrew) { this.closingCrew = closingCrew; }
+
+    @NonNull
+    public String getSourceType() { return sourceType != null ? sourceType : GlobalShift.SOURCE_UNKNOWN; }
+    public void setSourceType(String sourceType) {
+        this.sourceType = (sourceType != null && !sourceType.trim().isEmpty()) ? sourceType.trim() : GlobalShift.SOURCE_UNKNOWN;
+    }
+
+    @NonNull
+    public String getSourceId() { return sourceId != null ? sourceId : ""; }
+    public void setSourceId(String sourceId) {
+        this.sourceId = sourceId != null ? sourceId.trim() : "";
+    }
 
     public boolean isWorkDay() {
         return startTime != null && !startTime.trim().isEmpty()

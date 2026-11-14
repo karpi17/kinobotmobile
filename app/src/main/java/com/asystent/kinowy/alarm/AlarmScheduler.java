@@ -1,9 +1,11 @@
 package com.asystent.kinowy.alarm;
 
 import android.app.AlarmManager;
+import android.app.NotificationManager;
 import android.app.PendingIntent;
 import android.content.Context;
 import android.content.Intent;
+import android.content.SharedPreferences;
 import android.os.Build;
 import android.util.Log;
 
@@ -42,6 +44,57 @@ public class AlarmScheduler {
     public static final String EXTRA_SHIFT_DATE = "extra_shift_date";
     public static final String EXTRA_SHIFT_START = "extra_shift_start";
     public static final String EXTRA_SHIFT_CATEGORY = "extra_shift_category";
+
+    private static final String PREFS_NAME = "asystent_kinowy_prefs";
+    private static final String KEY_ALARM_DEGRADED = "alarm_degraded_inexact";
+
+    public static boolean canScheduleExactAlarms(Context context) {
+        if (context == null) return false;
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return true;
+        AlarmManager alarmManager = (AlarmManager) context.getSystemService(Context.ALARM_SERVICE);
+        return alarmManager != null && alarmManager.canScheduleExactAlarms();
+    }
+
+    public static boolean canUseFullScreenAlarm(Context context) {
+        if (context == null) return false;
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.UPSIDE_DOWN_CAKE) return true;
+        NotificationManager nm = (NotificationManager) context.getSystemService(Context.NOTIFICATION_SERVICE);
+        return nm != null && nm.canUseFullScreenIntent();
+    }
+
+    public static boolean isAlarmDegraded(Context context) {
+        if (context == null) return false;
+        SharedPreferences prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
+        return prefs.getBoolean(KEY_ALARM_DEGRADED, false);
+    }
+
+    private static void setAlarmDegraded(Context context, boolean degraded) {
+        if (context == null) return;
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                .edit()
+                .putBoolean(KEY_ALARM_DEGRADED, degraded)
+                .apply();
+    }
+
+    private static boolean scheduleExactOrAllowWhileIdle(Context context, AlarmManager alarmManager,
+                                                         long triggerAtMillis, PendingIntent pi) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && !alarmManager.canScheduleExactAlarms()) {
+            Log.w(TAG, "Brak uprawnień do exact alarms — fallback na setAndAllowWhileIdle().");
+            setAlarmDegraded(context, true);
+            alarmManager.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerAtMillis, pi);
+            return false;
+        }
+        try {
+            alarmManager.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerAtMillis, pi);
+            setAlarmDegraded(context, false);
+            return true;
+        } catch (SecurityException se) {
+            Log.w(TAG, "SecurityException przy setExactAndAllowWhileIdle — fallback na setAndAllowWhileIdle().", se);
+            setAlarmDegraded(context, true);
+            alarmManager.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerAtMillis, pi);
+            return false;
+        }
+    }
 
     /**
      * Ustawia jednorazowy alarm (budzik) dla podanej zmiany.
@@ -83,19 +136,13 @@ public class AlarmScheduler {
         }
 
         PendingIntent pi = buildPendingIntent(context, shift);
+        boolean exactUsed = scheduleExactOrAllowWhileIdle(context, alarmManager, triggerAtMillis, pi);
 
-        // Android 12+ wymaga sprawdzenia canScheduleExactAlarms()
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-            if (!alarmManager.canScheduleExactAlarms()) {
-                Log.w(TAG, "Brak uprawnień do exact alarms (Android 12+). Używam inexact.");
-                alarmManager.set(AlarmManager.RTC_WAKEUP, triggerAtMillis, pi);
-                return;
-            }
+        if (!canUseFullScreenAlarm(context)) {
+            Log.w(TAG, "Brak uprawnienia USE_FULL_SCREEN_INTENT (Android 14+) — budzik może pojawić się jako powiadomienie.");
         }
 
-        alarmManager.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerAtMillis, pi);
-
-        Log.i(TAG, "🔔 Alarm ustawiony: shift #" + shift.getId()
+        Log.i(TAG, "🔔 Alarm ustawiony (" + (exactUsed ? "EXACT" : "ALLOW_WHILE_IDLE") + "): shift #" + shift.getId()
                 + " | " + shift.getDate() + " " + shift.getStartTime()
                 + " | offset: -" + shift.getAlarmOffsetMinutes() + "min"
                 + " | trigger: " + triggerAtMillis);
@@ -223,23 +270,11 @@ public class AlarmScheduler {
                 PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE
         );
 
-        // Android 12+ wymaga sprawdzenia canScheduleExactAlarms()
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-            boolean canExact = alarmManager.canScheduleExactAlarms();
-            Log.i(TAG, "💤 canScheduleExactAlarms() = " + canExact
-                    + " | SDK=" + Build.VERSION.SDK_INT);
-            if (!canExact) {
-                Log.w(TAG, "💤 FALLBACK: Używam inexact alarm (set) zamiast exact!");
-                alarmManager.set(AlarmManager.RTC_WAKEUP, triggerAtMillis, pi);
-                Log.i(TAG, "💤 Drzemka INEXACT ustawiona: trigger=" + triggerAtMillis
-                        + " (za ~10 min od teraz=" + System.currentTimeMillis() + ")");
-                return;
-            }
-        }
+        // Android 12+ wymaga sprawdzenia canScheduleExactAlarms() oraz bezpiecznego fallbacku setAndAllowWhileIdle()
+        boolean exactUsed = scheduleExactOrAllowWhileIdle(context, alarmManager, triggerAtMillis, pi);
 
-        alarmManager.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerAtMillis, pi);
-
-        Log.i(TAG, "💤 Drzemka EXACT ustawiona: +10 min | trigger: " + triggerAtMillis
+        Log.i(TAG, "💤 Drzemka " + (exactUsed ? "EXACT" : "ALLOW_WHILE_IDLE")
+                + " ustawiona: +10 min | trigger: " + triggerAtMillis
                 + " (teraz=" + System.currentTimeMillis() + ")");
     }
 }

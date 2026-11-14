@@ -24,12 +24,12 @@ android {
         }
     }
     namespace 'com.asystent.kinowy'
-    compileSdk 34
+    compileSdk 36
 
     defaultConfig {
         applicationId "com.asystent.kinowy"
         minSdk 26
-        targetSdk 34
+        targetSdk 36
         versionCode 36
         versionName "3.5.1"
 

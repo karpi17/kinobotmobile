@@ -40,6 +40,14 @@ public interface ShiftDao {
     @Query("DELETE FROM shifts WHERE date = :date AND isManual = 0")
     int deleteNonManualShiftsForDate(String date);
 
+    @Query("SELECT * FROM shifts WHERE date = :date AND isManual = 0 " +
+           "AND (source_type = :sourceType OR source_type = 'UNKNOWN' OR :sourceType = 'UNKNOWN')")
+    List<Shift> getNonManualShiftsForDateAndSourceSync(String date, String sourceType);
+
+    @Query("DELETE FROM shifts WHERE date = :date AND isManual = 0 " +
+           "AND (source_type = :sourceType OR source_type = 'UNKNOWN' OR :sourceType = 'UNKNOWN')")
+    int deleteNonManualShiftsForDateAndSource(String date, String sourceType);
+
     @Query("DELETE FROM shifts")
     void deleteAll();
 

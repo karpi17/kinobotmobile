@@ -254,12 +254,8 @@ public class ShiftWidgetProvider extends AppWidgetProvider {
      */
     private boolean checkAlarm(GlobalShiftDao dao, String date, String startTime, String userName) {
         try {
-            GlobalShift gs = (userName != null && !userName.trim().isEmpty())
-                    ? dao.getShiftByDateStartAndUser(date, startTime, userName.trim())
-                    : dao.getShiftByDateAndStart(date, startTime);
-            if (gs == null && userName != null && !userName.trim().isEmpty()) {
-                gs = dao.getShiftByDateStartAndUser(date, startTime, "Użytkownik");
-            }
+            GlobalShift gs = dao.findUserShiftForDateAndStart(
+                    date, startTime, userName != null ? userName.trim() : "");
             return gs != null && gs.isHasAlarm();
         } catch (Exception e) {
             return false;

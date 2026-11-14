@@ -56,47 +56,74 @@ public interface GlobalShiftDao {
     void deleteGlobalShift(GlobalShift shift);
 
     /**
-     * Aktualizuje stan alarmu tylko dla rekordu należącego do użytkownika.
-     */
-    @Query("UPDATE global_shifts SET has_alarm = :hasAlarm, alarm_offset_minutes = :offset " +
-           "WHERE date = :date AND start_time = :startTime AND is_deleted = 0 " +
-           "AND (:userName IS NULL OR :userName = '' OR LOWER(name) LIKE '%' || LOWER(:userName) || '%' OR name = 'Użytkownik')")
-    int updateAlarmStateForUser(String date, String startTime, String userName, boolean hasAlarm, int offset);
-
-    /**
      * Pobiera wszystkie zmiany z aktywnym alarmem (do reschedulingu po rebocie).
      */
     @Query("SELECT * FROM global_shifts WHERE has_alarm = 1 AND is_deleted = 0 ORDER BY date ASC, start_time ASC")
     List<GlobalShift> getShiftsWithAlarms();
 
     /**
-     * Pobiera zmiany z aktywnym alarmem należące do użytkownika.
+     * Pobiera rekord po dokładnym kluczu biznesowym (bez ignorowania przy duplikatach).
      */
-    @Query("SELECT * FROM global_shifts WHERE has_alarm = 1 AND is_deleted = 0 " +
-           "AND (:userName IS NULL OR :userName = '' OR LOWER(name) LIKE '%' || LOWER(:userName) || '%' OR name = 'Użytkownik') " +
-           "ORDER BY date ASC, start_time ASC")
-    List<GlobalShift> getShiftsWithAlarmsForUser(String userName);
+    @Query("SELECT * FROM global_shifts WHERE LOWER(name) = LOWER(:name) AND date = :date AND start_time = :startTime AND end_time = :endTime LIMIT 1")
+    GlobalShift getByUniqueKey(String name, String date, String startTime, String endTime);
 
     /**
-     * Pobiera pierwszą zmianę dla danej daty i godziny startu (synchroniczne),
-     * preferując rekordy z aktywnym alarmem i ręcznie edytowane.
-     *
-     * @param date      data zmiany (yyyy-MM-dd)
-     * @param startTime godzina startu (HH:mm)
-     * @return GlobalShift z flagami alarmu, lub null
+     * Jednoznacznie dopasowuje zmianę użytkownika w danym dniu i o danej godzinie startu
+     * (za pomocą {@link com.asystent.kinowy.utils.ShiftUtils#isSelfShift}, bez SQL LIKE).
      */
-    @Query("SELECT * FROM global_shifts WHERE date = :date AND start_time = :startTime " +
-           "AND is_deleted = 0 ORDER BY has_alarm DESC, is_manually_edited DESC LIMIT 1")
-    GlobalShift getShiftByDateAndStart(String date, String startTime);
+    default GlobalShift findUserShiftForDateAndStart(String date, String startTime, String userName) {
+        if (date == null || startTime == null || startTime.trim().isEmpty()) return null;
+        String cleanStart = startTime.trim();
+        List<GlobalShift> dayShifts = getShiftsByDate(date);
+        if (dayShifts == null || dayShifts.isEmpty()) return null;
+
+        GlobalShift exactMatch = null;
+        GlobalShift fallbackMatch = null;
+        boolean hasUserName = userName != null && !userName.trim().isEmpty();
+
+        for (GlobalShift gs : dayShifts) {
+            if (gs == null || !cleanStart.equals(gs.getStartTime())) continue;
+            if (!hasUserName) {
+                if (fallbackMatch == null || (!fallbackMatch.isHasAlarm() && gs.isHasAlarm())) {
+                    fallbackMatch = gs;
+                }
+                continue;
+            }
+            boolean matchesUser = com.asystent.kinowy.utils.ShiftUtils.isSelfShift(gs, userName, null, null);
+            boolean matchesGeneric = "Użytkownik".equalsIgnoreCase(gs.getName());
+            if (matchesUser) {
+                if (exactMatch == null
+                        || (!exactMatch.isHasAlarm() && gs.isHasAlarm())
+                        || (!exactMatch.isManuallyEdited() && gs.isManuallyEdited())) {
+                    exactMatch = gs;
+                }
+            } else if (matchesGeneric) {
+                if (fallbackMatch == null || (!fallbackMatch.isHasAlarm() && gs.isHasAlarm())) {
+                    fallbackMatch = gs;
+                }
+            }
+        }
+        return exactMatch != null ? exactMatch : fallbackMatch;
+    }
 
     /**
-     * Pobiera zmianę użytkownika dla danej daty i godziny startu (synchroniczne).
+     * Pobiera zmiany z aktywnym alarmem należące jednoznacznie do użytkownika
+     * (przez {@link com.asystent.kinowy.utils.ShiftUtils#isSelfShift}, bez SQL LIKE).
      */
-    @Query("SELECT * FROM global_shifts WHERE date = :date AND start_time = :startTime " +
-           "AND is_deleted = 0 " +
-           "AND (:userName IS NULL OR :userName = '' OR LOWER(name) LIKE '%' || LOWER(:userName) || '%' OR name = 'Użytkownik') " +
-           "ORDER BY has_alarm DESC, is_manually_edited DESC LIMIT 1")
-    GlobalShift getShiftByDateStartAndUser(String date, String startTime, String userName);
+    default List<GlobalShift> getUserShiftsWithAlarms(String userName) {
+        List<GlobalShift> allAlarmed = getShiftsWithAlarms();
+        if (allAlarmed == null || allAlarmed.isEmpty()) return java.util.Collections.emptyList();
+        if (userName == null || userName.trim().isEmpty()) return allAlarmed;
+        List<GlobalShift> result = new java.util.ArrayList<>();
+        for (GlobalShift gs : allAlarmed) {
+            if (gs == null) continue;
+            if (com.asystent.kinowy.utils.ShiftUtils.isSelfShift(gs, userName, null, null)
+                    || "Użytkownik".equalsIgnoreCase(gs.getName())) {
+                result.add(gs);
+            }
+        }
+        return result;
+    }
     /**
      * Pobiera wszystkie zmiany dla danej daty.
      * Synchroniczne — wywoływać na wątku w tle.
@@ -170,6 +197,8 @@ public interface GlobalShiftDao {
             if (gs == null) continue;
             gs.setStartTime(gs.getStartTime());
             gs.setEndTime(gs.getEndTime());
+            gs.setSourceType(gs.getSourceType());
+            gs.setSourceId(gs.getSourceId());
             if (gs.getStartTime() == null || gs.getStartTime().isEmpty()) {
                 continue;
             }
@@ -190,6 +219,10 @@ public interface GlobalShiftDao {
 
     @Query("DELETE FROM global_shifts WHERE date = :date AND LOWER(name) = LOWER(:name) AND is_manually_edited = 0")
     void deleteNonManualGlobalShiftsForDateAndName(String date, String name);
+
+    @Query("DELETE FROM global_shifts WHERE date = :date AND LOWER(name) = LOWER(:name) AND is_manually_edited = 0 " +
+           "AND (source_type = :sourceType OR source_type = 'UNKNOWN' OR :sourceType = 'UNKNOWN')")
+    void deleteNonManualGlobalShiftsForDateNameAndSource(String date, String name, String sourceType);
 
     @Query("SELECT * FROM global_shifts WHERE is_deleted = 0 ORDER BY date ASC, start_time ASC")
     List<GlobalShift> getAllGlobalShiftsSync();

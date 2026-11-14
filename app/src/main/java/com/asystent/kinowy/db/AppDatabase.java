@@ -33,10 +33,11 @@ import com.asystent.kinowy.models.ScheduleImportLog;
  *  v13 → v14: dodano tabelę `rate_history` (historia stawek godzinowych)
  *  v14 → v15: dodano unikalny indeks na rate_history.active_from (jedna stawka na dzień)
  *  v15 → v16: dodano kolumny is_active, role i last_seen_date do active_employees
+ *  v16 → v17: dodano kolumny source_type i source_id do global_shifts oraz shifts
  */
 @Database(
     entities = {Shift.class, Loss.class, Tip.class, MonthlyReport.class, ActiveEmployee.class, GlobalShift.class, ScheduleImportLog.class, RateHistory.class},
-    version = 16,
+    version = 17,
     exportSchema = true
 )
 public abstract class AppDatabase extends RoomDatabase {
@@ -382,6 +383,45 @@ public abstract class AppDatabase extends RoomDatabase {
         }
     };
 
+    /**
+     * v16 → v17
+     * Dodaje kolumny `source_type` oraz `source_id` do tabel `global_shifts` i `shifts`
+     * w celu bezpiecznej izolacji danych z wielu źródeł importu (OCR, Grafik Biurowy, Grafik Pracowniczy, Manual).
+     */
+    public static final Migration MIGRATION_16_17 = new Migration(16, 17) {
+        @Override
+        public void migrate(@androidx.annotation.NonNull SupportSQLiteDatabase database) {
+            ensureSourceColumns(database, "global_shifts");
+            ensureSourceColumns(database, "shifts");
+        }
+
+        private void ensureSourceColumns(SupportSQLiteDatabase database, String tableName) {
+            android.database.Cursor cursor = database.query("PRAGMA table_info(" + tableName + ")");
+            boolean hasSourceType = false;
+            boolean hasSourceId = false;
+            int nameIndex = cursor.getColumnIndex("name");
+            if (nameIndex != -1) {
+                while (cursor.moveToNext()) {
+                    String col = cursor.getString(nameIndex);
+                    if ("source_type".equals(col)) hasSourceType = true;
+                    if ("source_id".equals(col)) hasSourceId = true;
+                }
+            }
+            cursor.close();
+
+            if (!hasSourceType) {
+                database.execSQL(
+                    "ALTER TABLE `" + tableName + "` ADD COLUMN `source_type` TEXT NOT NULL DEFAULT 'UNKNOWN'"
+                );
+            }
+            if (!hasSourceId) {
+                database.execSQL(
+                    "ALTER TABLE `" + tableName + "` ADD COLUMN `source_id` TEXT NOT NULL DEFAULT ''"
+                );
+            }
+        }
+    };
+
     // -------------------------------------------------------------------------
     // Singleton
     // -------------------------------------------------------------------------
@@ -408,7 +448,8 @@ public abstract class AppDatabase extends RoomDatabase {
                         MIGRATION_12_13, // v12 → v13 (historia importu)
                         MIGRATION_13_14, // v13 → v14 (historia stawek)
                         MIGRATION_14_15, // v14 → v15 (unikalny indeks na active_from)
-                        MIGRATION_15_16  // v15 → v16 (aktywność i role pracowników)
+                        MIGRATION_15_16, // v15 → v16 (aktywność i role pracowników)
+                        MIGRATION_16_17  // v16 → v17 (izolacja źródeł importu)
                     )
                     // Fallback wyłącznie dla przestarzałych odsłon (v1 i v2) przed uruchomieniem wczesnych archiwizowanych migracji
                     .fallbackToDestructiveMigrationFrom(1, 2)
