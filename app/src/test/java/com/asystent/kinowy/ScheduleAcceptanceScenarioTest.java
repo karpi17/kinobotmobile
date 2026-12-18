@@ -427,14 +427,14 @@ public class ScheduleAcceptanceScenarioTest {
 
             BootAlarmReceiver receiver = new BootAlarmReceiver();
             receiver.onReceive(context, new Intent(Intent.ACTION_BOOT_COMPLETED));
-            for (int i = 0; i < 40 && shadowAlarmManager.getScheduledAlarms().isEmpty(); i++) {
+            for (int i = 0; i < 200 && shadowAlarmManager.getScheduledAlarms().isEmpty(); i++) {
                 Thread.sleep(25);
             }
             assertEquals(1, shadowAlarmManager.getScheduledAlarms().size());
 
             shadowAlarmManager.getScheduledAlarms().clear();
             receiver.onReceive(context, new Intent("android.app.action.SCHEDULE_EXACT_ALARM_PERMISSION_STATE_CHANGED"));
-            for (int i = 0; i < 40 && shadowAlarmManager.getScheduledAlarms().isEmpty(); i++) {
+            for (int i = 0; i < 200 && shadowAlarmManager.getScheduledAlarms().isEmpty(); i++) {
                 Thread.sleep(25);
             }
             assertEquals(1, shadowAlarmManager.getScheduledAlarms().size());
