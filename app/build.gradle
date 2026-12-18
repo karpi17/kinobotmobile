@@ -70,10 +70,12 @@ android {
             def robolectricDir = layout.buildDirectory.dir("robolectric-sdks").get().asFile
             doFirst {
                 robolectricDir.mkdirs()
-                configurations.robolectricSdks.resolve().each { jar ->
-                    def target = new File(robolectricDir, jar.name)
-                    if (!target.exists()) {
-                        java.nio.file.Files.copy(jar.toPath(), target.toPath())
+                [configurations.robolectricSdk14, configurations.robolectricSdk15].each { cfg ->
+                    cfg.resolve().each { jar ->
+                        def target = new File(robolectricDir, jar.name)
+                        if (!target.exists()) {
+                            java.nio.file.Files.copy(jar.toPath(), target.toPath())
+                        }
                     }
                 }
             }
@@ -97,7 +99,8 @@ android {
 }
 
 configurations {
-    robolectricSdks
+    robolectricSdk14
+    robolectricSdk15
 }
 
 dependencies {
@@ -143,8 +146,8 @@ dependencies {
     testImplementation 'junit:junit:4.13.2'
     testImplementation 'org.robolectric:robolectric:4.14.1'
     testImplementation 'androidx.test:core:1.6.1'
-    robolectricSdks 'org.robolectric:android-all-instrumented:14-robolectric-10818077-i7'
-    robolectricSdks 'org.robolectric:android-all-instrumented:15-robolectric-12650502-i7'
+    robolectricSdk14 'org.robolectric:android-all-instrumented:14-robolectric-10818077-i7'
+    robolectricSdk15 'org.robolectric:android-all-instrumented:15-robolectric-12650502-i7'
     androidTestImplementation 'androidx.test.ext:junit:1.1.5'
     androidTestImplementation 'androidx.test.espresso:espresso-core:3.5.1'
 }
