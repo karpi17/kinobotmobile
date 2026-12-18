@@ -16,15 +16,22 @@ import org.apache.poi.xssf.usermodel.XSSFWorkbook;
 import java.io.InputStream;
 import java.time.Duration;
 import java.time.LocalDate;
+import java.time.LocalDateTime;
 import java.time.LocalTime;
 import java.time.ZoneId;
 import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.Date;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 /**
  * Serwis parsujący pliki .xlsx z grafikami pracy kina.
@@ -82,6 +89,10 @@ public class ExcelParsingService implements ScheduleParser {
 
     private static final DateTimeFormatter DATE_FMT = DateTimeFormatter.ofPattern("yyyy-MM-dd");
     private static final DateTimeFormatter TIME_FMT = DateTimeFormatter.ofPattern("HH:mm");
+    private static final Pattern ISO_DATE_PATTERN = Pattern.compile("^(\\d{4})-(\\d{1,2})-(\\d{1,2})$");
+    private static final Pattern DMY_DATE_PATTERN = Pattern.compile("^(\\d{1,2})[./-](\\d{1,2})[./-](\\d{4})$");
+    private static final Pattern ROMAN_DATE_PATTERN = Pattern.compile("^(\\d{1,2})\\.([IVXLCDM]+)\\.(\\d{4})$", Pattern.CASE_INSENSITIVE);
+    private static final Pattern TIME_TEXT_PATTERN = Pattern.compile("^(\\d{1,2}):(\\d{2})(?::\\d{2})?$");
 
     // ─── Implementacja ScheduleParser ────────────────────────────────────
 
@@ -105,8 +116,13 @@ public class ExcelParsingService implements ScheduleParser {
         String sourceId = "EXCEL_STAFF";
         if (legacyResult.getAllDates() != null && !legacyResult.getAllDates().isEmpty()) {
             String firstDate = legacyResult.getAllDates().get(0);
+            String lastDate = legacyResult.getAllDates().get(legacyResult.getAllDates().size() - 1);
             if (firstDate != null && firstDate.length() >= 7) {
-                sourceId = "EXCEL_STAFF:" + firstDate.substring(0, 7);
+                String firstMonth = firstDate.substring(0, 7);
+                String lastMonth = (lastDate != null && lastDate.length() >= 7) ? lastDate.substring(0, 7) : firstMonth;
+                sourceId = firstMonth.equals(lastMonth)
+                        ? "EXCEL_STAFF:" + firstMonth
+                        : "EXCEL_STAFF:" + firstMonth + ".." + lastMonth;
             }
         }
 
@@ -240,47 +256,46 @@ public class ExcelParsingService implements ScheduleParser {
      */
     public ParseResult parseFullSchedule(InputStream excelFileStream) {
         Map<String, List<Shift>> scheduleByName = new LinkedHashMap<>();
-        List<String> allDates = new ArrayList<>();
+        Set<String> allDatesSet = new LinkedHashSet<>();
         List<String> foundNames = new ArrayList<>();
 
         try (Workbook workbook = new XSSFWorkbook(excelFileStream)) {
 
-            // --- 1. Znajdź poprawne daty z arkuszy (naprawa błędu Menedżera kopiującego stare arkusze) ---
-            Map<Integer, String> bestColToDate = new LinkedHashMap<>();
-            java.time.LocalDate maxDate = java.time.LocalDate.MIN;
-            java.time.format.DateTimeFormatter fmt = java.time.format.DateTimeFormatter.ofPattern("yyyy-MM-dd");
+            // Opcjonalny fallback tylko dla arkuszy bez żadnego własnego wiersza nagłówków dat
+            Map<Integer, String> fallbackColToDate = new LinkedHashMap<>();
 
             for (int s = 0; s < workbook.getNumberOfSheets(); s++) {
                 Sheet sheet = workbook.getSheetAt(s);
-                if (sheet.getPhysicalNumberOfRows() < ROW_DATA_START) continue;
-                Map<Integer, String> colToDate = readDateHeaders(sheet);
-                if (!colToDate.isEmpty()) {
-                    try {
-                        String firstDateStr = colToDate.values().iterator().next();
-                        java.time.LocalDate firstDate = java.time.LocalDate.parse(firstDateStr, fmt);
-                        if (firstDate.isAfter(maxDate)) {
-                            maxDate = firstDate;
-                            bestColToDate = colToDate;
-                        }
-                    } catch (Exception e) {}
-                }
-            }
-            allDates.addAll(bestColToDate.values());
+                if (sheet.getPhysicalNumberOfRows() < 2) continue;
 
-            for (int s = 0; s < workbook.getNumberOfSheets(); s++) {
-                Sheet sheet = workbook.getSheetAt(s);
-                if (sheet.getPhysicalNumberOfRows() < ROW_DATA_START) continue;
+                // Skanujemy arkusz od góry do dołu, obsługując wiele bloków tygodniowych ułożonych pionowo
+                Map<Integer, String> activeColToDate = null;
 
-                Map<Integer, String> colToDate = bestColToDate;
-
-                // --- 2. Iteracja po wierszach pracowników ---
-                for (int rowIdx = ROW_DATA_START; rowIdx <= sheet.getLastRowNum(); rowIdx++) {
+                for (int rowIdx = 0; rowIdx <= sheet.getLastRowNum(); rowIdx++) {
                     Row row = sheet.getRow(rowIdx);
                     if (row == null) continue;
 
-                    // Kolumna 0 = lp (musi być liczbą)
-                    String lpStr = getCellString(row, 0);
-                    if (lpStr.isEmpty() || !Character.isDigit(lpStr.charAt(0))) continue;
+                    Map<Integer, String> headerDates = readDateHeadersFromRow(row);
+                    if (isDateHeaderRow(row, headerDates)) {
+                        activeColToDate = headerDates;
+                        allDatesSet.addAll(headerDates.values());
+                        if (fallbackColToDate.isEmpty()) {
+                            fallbackColToDate = headerDates;
+                        }
+                        continue;
+                    }
+
+                    if (activeColToDate == null) {
+                        if (rowIdx >= ROW_DATA_START && !fallbackColToDate.isEmpty()) {
+                            activeColToDate = fallbackColToDate;
+                        } else {
+                            continue;
+                        }
+                    }
+
+                    // Kolumna 0 = lp (musi być liczbą całkowitą)
+                    String lpStr = getCellString(row, 0).trim();
+                    if (lpStr.isEmpty() || !isIntegerString(lpStr)) continue;
 
                     // Kolumna 1 = nazwisko i imię
                     String name = getCellString(row, 1).trim();
@@ -291,14 +306,13 @@ public class ExcelParsingService implements ScheduleParser {
                         scheduleByName.put(name, new ArrayList<>());
                     }
 
-                    // --- 3. Dla każdego dnia parsuj (typ, start, koniec) ---
-                    for (Map.Entry<Integer, String> dateEntry : colToDate.entrySet()) {
+                    // Dla każdego dnia aktywnego bloku parsuj (typ, start, koniec)
+                    for (Map.Entry<Integer, String> dateEntry : activeColToDate.entrySet()) {
                         int colIdx = dateEntry.getKey();
                         String dateStr = dateEntry.getValue();
 
                         Shift shift = parseShiftFromRow(row, colIdx, dateStr);
                         if (shift != null) {
-                            // Sprawdź duplikaty (lepsze dane mają priorytet)
                             List<Shift> existingShifts = scheduleByName.get(name);
                             addOrReplace(existingShifts, shift);
                         }
@@ -306,13 +320,17 @@ public class ExcelParsingService implements ScheduleParser {
                 }
             }
 
-            // Sortuj daty
-            allDates.sort(String::compareTo);
+            for (List<Shift> empShifts : scheduleByName.values()) {
+                empShifts.sort(Comparator.comparing(Shift::getDate, Comparator.nullsLast(String::compareTo)));
+            }
 
         } catch (Exception e) {
             Log.e(TAG, "Błąd parsowania pliku Excel", e);
             return null;
         }
+
+        List<String> allDates = new ArrayList<>(allDatesSet);
+        allDates.sort(String::compareTo);
 
         return new ParseResult(scheduleByName, allDates, foundNames);
     }
@@ -389,12 +407,10 @@ public class ExcelParsingService implements ScheduleParser {
     // ─── Parsowanie nagłówków dat ────────────────────────────────────────
 
     /**
-     * Odczytuje daty z wiersza ROW_DATES_IDX.
-     * Daty są w kolumnach 2, 5, 8, 11, 14, 17, 20 (co 3 kolumny).
+     * Odczytuje daty z podanego wiersza (kolumny 2, 5, 8, 11, 14, 17, 20).
      */
-    private Map<Integer, String> readDateHeaders(Sheet sheet) {
+    private Map<Integer, String> readDateHeadersFromRow(Row dateRow) {
         Map<Integer, String> colToDate = new LinkedHashMap<>();
-        Row dateRow = sheet.getRow(ROW_DATES_IDX);
         if (dateRow == null) return colToDate;
 
         int currentCol = FIRST_DAY_COL;
@@ -415,26 +431,108 @@ public class ExcelParsingService implements ScheduleParser {
     }
 
     /**
+     * Sprawdza, czy wiersz jest właściwym wierszem nagłówka dat bloku tygodniowego
+     * (odrzuca m.in. wiersze banera "Grafik ważny w dniach" z formułami w L/O bez daty w kolumnie C
+     * oraz wiersze pracowników zaczynające się od numeru lp).
+     */
+    private boolean isDateHeaderRow(Row row, Map<Integer, String> headerDates) {
+        if (row == null || headerDates == null || headerDates.isEmpty()) return false;
+        String lpStr = getCellString(row, 0).trim();
+        if (!lpStr.isEmpty() && isIntegerString(lpStr)) return false;
+        if (!headerDates.containsKey(FIRST_DAY_COL)) return false;
+        return headerDates.size() >= 2 || row.getRowNum() == ROW_DATES_IDX;
+    }
+
+    private boolean isIntegerString(String str) {
+        if (str == null || str.isEmpty()) return false;
+        for (int i = 0; i < str.length(); i++) {
+            if (!Character.isDigit(str.charAt(i))) return false;
+        }
+        return true;
+    }
+
+    /**
      * Wyciąga datę z komórki jako String w formacie yyyy-MM-dd.
-     * Komórka może być typem DATE (Excel datetime) lub STRING.
+     * Komórka może być typem DATE (Excel datetime), FORMULA lub STRING z poprawną datą.
      */
     private String extractDateFromCell(Cell cell) {
         if (cell == null) return null;
 
         try {
-            if (cell.getCellType() == CellType.NUMERIC && DateUtil.isCellDateFormatted(cell)) {
-                Date date = cell.getDateCellValue();
-                LocalDate ld = date.toInstant().atZone(ZoneId.systemDefault()).toLocalDate();
+            CellType effectiveType = cell.getCellType();
+            if (effectiveType == CellType.FORMULA) {
+                effectiveType = cell.getCachedFormulaResultType();
+            }
+
+            if (effectiveType == CellType.NUMERIC && DateUtil.isCellDateFormatted(cell)) {
+                LocalDateTime ldt = DateUtil.getLocalDateTime(cell.getNumericCellValue());
+                if (ldt == null) return null;
+                LocalDate ld = ldt.toLocalDate();
+                // Odrzuć czyste komórki czasu (1899-12-31 / 1900-01-01)
+                if (ld.getYear() < 2000 || ld.getYear() > 2100) return null;
                 return ld.format(DATE_FMT);
-            } else if (cell.getCellType() == CellType.STRING) {
-                String val = cell.getStringCellValue().trim().split(" ")[0];
+            } else if (effectiveType == CellType.STRING) {
+                String raw = cell.getStringCellValue();
+                if (raw == null) return null;
+                String val = raw.trim().split("\\s+")[0];
                 if (val.isEmpty() || val.equalsIgnoreCase("nan")) return null;
-                return val;
+                return parseStrictDateString(val);
             }
         } catch (Exception e) {
             Log.w(TAG, "Nie można odczytać daty z komórki: " + cell, e);
         }
         return null;
+    }
+
+    private String parseStrictDateString(String val) {
+        try {
+            Matcher iso = ISO_DATE_PATTERN.matcher(val);
+            if (iso.matches()) {
+                int y = Integer.parseInt(iso.group(1));
+                int m = Integer.parseInt(iso.group(2));
+                int d = Integer.parseInt(iso.group(3));
+                if (y < 2000 || y > 2100) return null;
+                return LocalDate.of(y, m, d).format(DATE_FMT);
+            }
+            Matcher dmy = DMY_DATE_PATTERN.matcher(val);
+            if (dmy.matches()) {
+                int d = Integer.parseInt(dmy.group(1));
+                int m = Integer.parseInt(dmy.group(2));
+                int y = Integer.parseInt(dmy.group(3));
+                if (y < 2000 || y > 2100) return null;
+                return LocalDate.of(y, m, d).format(DATE_FMT);
+            }
+            Matcher roman = ROMAN_DATE_PATTERN.matcher(val);
+            if (roman.matches()) {
+                int d = Integer.parseInt(roman.group(1));
+                int m = romanMonthToInt(roman.group(2));
+                int y = Integer.parseInt(roman.group(3));
+                if (m < 1 || m > 12 || y < 2000 || y > 2100) return null;
+                return LocalDate.of(y, m, d).format(DATE_FMT);
+            }
+        } catch (Exception ignored) {
+            return null;
+        }
+        return null;
+    }
+
+    private int romanMonthToInt(String roman) {
+        if (roman == null) return -1;
+        switch (roman.toUpperCase(Locale.ROOT)) {
+            case "I": return 1;
+            case "II": return 2;
+            case "III": return 3;
+            case "IV": return 4;
+            case "V": return 5;
+            case "VI": return 6;
+            case "VII": return 7;
+            case "VIII": return 8;
+            case "IX": return 9;
+            case "X": return 10;
+            case "XI": return 11;
+            case "XII": return 12;
+            default: return -1;
+        }
     }
 
     // ─── Parsowanie zmiany z wiersza ─────────────────────────────────────
@@ -500,30 +598,31 @@ public class ExcelParsingService implements ScheduleParser {
         if (cell == null) return null;
 
         try {
-            if (cell.getCellType() == CellType.NUMERIC) {
-                // Excel przechowuje czas jako ułamek dnia (0.5 = 12:00)
-                // lub jako datę (1900-01-01 00:00 = midnight)
-                if (DateUtil.isCellDateFormatted(cell)) {
-                    Date date = cell.getDateCellValue();
-                    LocalTime lt = date.toInstant()
-                            .atZone(ZoneId.systemDefault())
-                            .toLocalTime();
-                    return lt;
-                } else {
-                    // Czysta wartość liczbowa — interpretujemy jako ułamek dnia
-                    double val = cell.getNumericCellValue();
-                    if (val >= 0 && val < 1) {
-                        int totalMinutes = (int) Math.round(val * 24 * 60);
-                        return LocalTime.of(totalMinutes / 60, totalMinutes % 60);
-                    }
+            CellType effectiveType = cell.getCellType();
+            if (effectiveType == CellType.FORMULA) {
+                effectiveType = cell.getCachedFormulaResultType();
+            }
+
+            if (effectiveType == CellType.NUMERIC) {
+                double val = cell.getNumericCellValue();
+                if (val >= 0 && (DateUtil.isCellDateFormatted(cell) || val <= 2.0)) {
+                    double frac = val - Math.floor(val);
+                    int totalMinutes = ((int) Math.round(frac * 24 * 60)) % (24 * 60);
+                    return LocalTime.of(totalMinutes / 60, totalMinutes % 60);
                 }
-            } else if (cell.getCellType() == CellType.STRING) {
+            } else if (effectiveType == CellType.STRING) {
                 String raw = cell.getStringCellValue().trim();
                 if (raw.isEmpty() || raw.equalsIgnoreCase("nan")) return null;
-                // Weź ostatnie 5 znaków (HH:MM) — odpowiednik Pythonowego split(' ')[-1][:5]
                 String clean = raw.contains(" ") ? raw.substring(raw.lastIndexOf(' ') + 1) : raw;
-                if (clean.length() > 5) clean = clean.substring(0, 5);
-                return LocalTime.parse(clean, TIME_FMT);
+                Matcher m = TIME_TEXT_PATTERN.matcher(clean);
+                if (m.matches()) {
+                    int h = Integer.parseInt(m.group(1));
+                    int min = Integer.parseInt(m.group(2));
+                    if (h == 24 && min == 0) return LocalTime.MIDNIGHT;
+                    if (h >= 0 && h <= 23 && min >= 0 && min <= 59) {
+                        return LocalTime.of(h, min);
+                    }
+                }
             }
         } catch (Exception e) {
             Log.w(TAG, "Nie można odczytać czasu z komórki [" + colIdx + "]: " + cell, e);
