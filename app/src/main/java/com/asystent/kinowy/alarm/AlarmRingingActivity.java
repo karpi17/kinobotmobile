@@ -19,6 +19,9 @@ import android.widget.ImageView;
 import android.widget.TextView;
 
 import androidx.appcompat.app.AppCompatActivity;
+import androidx.core.graphics.Insets;
+import androidx.core.view.ViewCompat;
+import androidx.core.view.WindowInsetsCompat;
 
 import com.asystent.kinowy.R;
 
@@ -66,6 +69,26 @@ public class AlarmRingingActivity extends AppCompatActivity {
         );
 
         setContentView(R.layout.activity_alarm_ringing);
+
+        View contentRoot = findViewById(android.R.id.content);
+        if (contentRoot instanceof android.view.ViewGroup && ((android.view.ViewGroup) contentRoot).getChildCount() > 0) {
+            View alarmRoot = ((android.view.ViewGroup) contentRoot).getChildAt(0);
+            final int baseLeft = alarmRoot.getPaddingLeft();
+            final int baseTop = alarmRoot.getPaddingTop();
+            final int baseRight = alarmRoot.getPaddingRight();
+            final int baseBottom = alarmRoot.getPaddingBottom();
+            ViewCompat.setOnApplyWindowInsetsListener(alarmRoot, (v, windowInsets) -> {
+                Insets bars = windowInsets.getInsets(
+                        WindowInsetsCompat.Type.systemBars() | WindowInsetsCompat.Type.displayCutout());
+                v.setPadding(
+                        baseLeft + bars.left,
+                        baseTop + bars.top,
+                        baseRight + bars.right,
+                        baseBottom + bars.bottom);
+                return windowInsets;
+            });
+            ViewCompat.requestApplyInsets(alarmRoot);
+        }
 
         // ─── Odczyt danych zmiany ───────────────────────────────────────
         String shiftStart = getIntent().getStringExtra(EXTRA_SHIFT_START);

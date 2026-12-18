@@ -16,6 +16,10 @@ import androidx.annotation.NonNull;
 import androidx.appcompat.app.ActionBarDrawerToggle;
 import androidx.appcompat.app.AppCompatActivity;
 import androidx.appcompat.widget.Toolbar;
+import androidx.core.graphics.Insets;
+import androidx.core.view.ViewCompat;
+import androidx.core.view.WindowInsetsCompat;
+import androidx.core.view.WindowInsetsControllerCompat;
 import androidx.drawerlayout.widget.DrawerLayout;
 import androidx.fragment.app.Fragment;
 import androidx.lifecycle.ViewModelProvider;
@@ -90,6 +94,9 @@ public class MainActivity extends AppCompatActivity
         // ─── Drawer + Toggle (hamburger ☰) ──────────────────────────────────────
         drawerLayout   = findViewById(R.id.drawer_layout);
         navigationView = findViewById(R.id.navigation_view);
+
+        // ─── Edge-to-Edge WindowInsets (Android 15/16, targetSdk 36) ────────────
+        applySystemBarInsets();
 
         ActionBarDrawerToggle toggle = new ActionBarDrawerToggle(
                 this, drawerLayout, toolbar,
@@ -402,5 +409,71 @@ public class MainActivity extends AppCompatActivity
                 }
             }
         }, 300);
+    }
+
+    /**
+     * Obsługa Edge-to-Edge dla Android 15/16 (targetSdk 36):
+     * - AppBarLayout dostaje górny padding pod status bar i cutout (przycisk hamburgera ☰ jest w pełni pod paskiem stanu),
+     * - fragment_container dostaje dolny i boczny padding pod pasek nawigacji / gestów,
+     * - NavigationView i jego nagłówek dostają bezpieczne odstępy pod paski systemowe.
+     */
+    private void applySystemBarInsets() {
+        WindowInsetsControllerCompat controller =
+                new WindowInsetsControllerCompat(getWindow(), getWindow().getDecorView());
+        controller.setAppearanceLightStatusBars(false);
+        controller.setAppearanceLightNavigationBars(false);
+
+        View appBarLayout = findViewById(R.id.app_bar_layout);
+        if (appBarLayout != null) {
+            final int abLeft = appBarLayout.getPaddingLeft();
+            final int abTop = appBarLayout.getPaddingTop();
+            final int abRight = appBarLayout.getPaddingRight();
+            final int abBottom = appBarLayout.getPaddingBottom();
+            ViewCompat.setOnApplyWindowInsetsListener(appBarLayout, (v, windowInsets) -> {
+                Insets bars = windowInsets.getInsets(
+                        WindowInsetsCompat.Type.systemBars() | WindowInsetsCompat.Type.displayCutout());
+                v.setPadding(abLeft + bars.left, abTop + bars.top, abRight + bars.right, abBottom);
+                return windowInsets;
+            });
+        }
+
+        View fragmentContainer = findViewById(R.id.fragment_container);
+        if (fragmentContainer != null) {
+            final int fcLeft = fragmentContainer.getPaddingLeft();
+            final int fcTop = fragmentContainer.getPaddingTop();
+            final int fcRight = fragmentContainer.getPaddingRight();
+            final int fcBottom = fragmentContainer.getPaddingBottom();
+            ViewCompat.setOnApplyWindowInsetsListener(fragmentContainer, (v, windowInsets) -> {
+                Insets bars = windowInsets.getInsets(
+                        WindowInsetsCompat.Type.systemBars() | WindowInsetsCompat.Type.displayCutout());
+                v.setPadding(fcLeft + bars.left, fcTop, fcRight + bars.right, fcBottom + bars.bottom);
+                return windowInsets;
+            });
+        }
+
+        if (navigationView != null) {
+            final View navHeader = navigationView.getHeaderCount() > 0 ? navigationView.getHeaderView(0) : null;
+            final int hLeft = navHeader != null ? navHeader.getPaddingLeft() : 0;
+            final int hTop = navHeader != null ? navHeader.getPaddingTop() : 0;
+            final int hRight = navHeader != null ? navHeader.getPaddingRight() : 0;
+            final int hBottom = navHeader != null ? navHeader.getPaddingBottom() : 0;
+            final int navLeft = navigationView.getPaddingLeft();
+            final int navTop = navigationView.getPaddingTop();
+            final int navRight = navigationView.getPaddingRight();
+            final int navBottom = navigationView.getPaddingBottom();
+            ViewCompat.setOnApplyWindowInsetsListener(navigationView, (v, windowInsets) -> {
+                Insets bars = windowInsets.getInsets(
+                        WindowInsetsCompat.Type.systemBars() | WindowInsetsCompat.Type.displayCutout());
+                if (navHeader != null) {
+                    navHeader.setPadding(hLeft + bars.left, hTop + bars.top, hRight, hBottom);
+                }
+                v.setPadding(navLeft + bars.left, navTop, navRight, navBottom + bars.bottom);
+                return windowInsets;
+            });
+        }
+
+        if (drawerLayout != null) {
+            ViewCompat.requestApplyInsets(drawerLayout);
+        }
     }
 }
