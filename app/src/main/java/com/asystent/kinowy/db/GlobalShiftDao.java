@@ -67,6 +67,9 @@ public interface GlobalShiftDao {
     @Query("SELECT * FROM global_shifts WHERE LOWER(name) = LOWER(:name) AND date = :date AND start_time = :startTime AND end_time = :endTime LIMIT 1")
     GlobalShift getByUniqueKey(String name, String date, String startTime, String endTime);
 
+    @Query("SELECT * FROM global_shifts WHERE LOWER(name) = LOWER(:name) AND date = :date AND start_time = :startTime AND end_time = :endTime AND source_type = :sourceType LIMIT 1")
+    GlobalShift getByUniqueKeyAndSource(String name, String date, String startTime, String endTime, String sourceType);
+
     /**
      * Jednoznacznie dopasowuje zmianę użytkownika w danym dniu i o danej godzinie startu
      * (za pomocą {@link com.asystent.kinowy.utils.ShiftUtils#isSelfShift}, bez SQL LIKE).
@@ -124,15 +127,22 @@ public interface GlobalShiftDao {
         }
         return result;
     }
+    @Query("SELECT * FROM global_shifts WHERE date = :date AND is_deleted = 0 ORDER BY start_time ASC")
+    List<GlobalShift> getShiftsByDateRaw(String date);
+
     /**
-     * Pobiera wszystkie zmiany dla danej daty.
+     * Pobiera wszystkie zmiany dla danej daty (z deduplikacją rekordów współdzielonych przez wiele źródeł).
      * Synchroniczne — wywoływać na wątku w tle.
      *
      * @param date data w formacie yyyy-MM-dd
      * @return lista zmian wszystkich pracowników w tym dniu
      */
-    @Query("SELECT * FROM global_shifts WHERE date = :date AND is_deleted = 0 ORDER BY start_time ASC")
-    List<GlobalShift> getShiftsByDate(String date);
+    default List<GlobalShift> getShiftsByDate(String date) {
+        return deduplicateByBusinessKey(getShiftsByDateRaw(date));
+    }
+
+    @Query("SELECT * FROM global_shifts WHERE date = :date AND is_deleted = 0 AND name != :excludeName ORDER BY start_time ASC")
+    List<GlobalShift> getCrewByDateExcludingRaw(String date, String excludeName);
 
     /**
      * Jak getShiftsByDate, ale pomija rekord użytkownika (po imieniu) — używane
@@ -141,8 +151,9 @@ public interface GlobalShiftDao {
      * @param date       data yyyy-MM-dd
      * @param excludeName imię i nazwisko użytkownika do pominięcia
      */
-    @Query("SELECT * FROM global_shifts WHERE date = :date AND is_deleted = 0 AND name != :excludeName ORDER BY start_time ASC")
-    List<GlobalShift> getCrewByDateExcluding(String date, String excludeName);
+    default List<GlobalShift> getCrewByDateExcluding(String date, String excludeName) {
+        return deduplicateByBusinessKey(getCrewByDateExcludingRaw(date, excludeName));
+    }
 
 
     /**
@@ -220,10 +231,45 @@ public interface GlobalShiftDao {
     @Query("DELETE FROM global_shifts WHERE date = :date AND LOWER(name) = LOWER(:name) AND is_manually_edited = 0")
     void deleteNonManualGlobalShiftsForDateAndName(String date, String name);
 
-    @Query("DELETE FROM global_shifts WHERE date = :date AND LOWER(name) = LOWER(:name) AND is_manually_edited = 0 " +
-           "AND (source_type = :sourceType OR source_type = 'UNKNOWN' OR :sourceType = 'UNKNOWN')")
+    @Query("DELETE FROM global_shifts WHERE date = :date AND LOWER(name) = LOWER(:name) AND is_manually_edited = 0 AND source_type = :sourceType")
     void deleteNonManualGlobalShiftsForDateNameAndSource(String date, String name, String sourceType);
 
     @Query("SELECT * FROM global_shifts WHERE is_deleted = 0 ORDER BY date ASC, start_time ASC")
-    List<GlobalShift> getAllGlobalShiftsSync();
+    List<GlobalShift> getAllGlobalShiftsRawSync();
+
+    default List<GlobalShift> getAllGlobalShiftsSync() {
+        return deduplicateByBusinessKey(getAllGlobalShiftsRawSync());
+    }
+
+    default List<GlobalShift> deduplicateByBusinessKey(List<GlobalShift> raw) {
+        if (raw == null || raw.isEmpty()) return raw != null ? raw : java.util.Collections.emptyList();
+        java.util.Map<String, GlobalShift> merged = new java.util.LinkedHashMap<>();
+        for (GlobalShift gs : raw) {
+            if (gs == null) continue;
+            String n = gs.getName() != null ? gs.getName().trim().toLowerCase(java.util.Locale.ROOT) : "";
+            String d = gs.getDate() != null ? gs.getDate().trim() : "";
+            String s = gs.getStartTime() != null ? gs.getStartTime().trim() : "";
+            String e = gs.getEndTime() != null ? gs.getEndTime().trim() : "";
+            String key = n + "|" + d + "|" + s + "|" + e;
+
+            GlobalShift existing = merged.get(key);
+            if (existing == null) {
+                merged.put(key, gs);
+            } else {
+                boolean pickCandidate = (!existing.isHasAlarm() && gs.isHasAlarm())
+                        || (existing.isHasAlarm() == gs.isHasAlarm() && !existing.isManuallyEdited() && gs.isManuallyEdited());
+                if (pickCandidate) {
+                    if (existing.isHasAlarm() && !gs.isHasAlarm()) {
+                        gs.setHasAlarm(true);
+                        gs.setAlarmOffsetMinutes(existing.getAlarmOffsetMinutes());
+                    }
+                    merged.put(key, gs);
+                } else if (gs.isHasAlarm() && !existing.isHasAlarm()) {
+                    existing.setHasAlarm(true);
+                    existing.setAlarmOffsetMinutes(gs.getAlarmOffsetMinutes());
+                }
+            }
+        }
+        return new java.util.ArrayList<>(merged.values());
+    }
 }

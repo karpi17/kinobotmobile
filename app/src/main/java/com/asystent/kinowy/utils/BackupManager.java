@@ -121,7 +121,8 @@ public class BackupManager {
             int addedShifts = 0;
             int skippedShifts = 0;
             for (Shift s : backup.getShifts()) {
-                s.setSourceType(s.getSourceType());
+                s.setSourceType(resolveLegacySourceType(
+                        s.getSourceType(), s.isManual(), s.getCategory(), s.getDescription()));
                 s.setSourceId(s.getSourceId());
                 String key = generateShiftKey(s);
                 Shift existing = existingByKey.get(key);
@@ -167,14 +168,19 @@ public class BackupManager {
                 gs.setId(0);
                 gs.setStartTime(gs.getStartTime());
                 gs.setEndTime(gs.getEndTime());
-                gs.setSourceType(gs.getSourceType());
+                gs.setSourceType(resolveLegacySourceType(
+                        gs.getSourceType(), gs.isManuallyEdited() || gs.isDeleted(), gs.getCategory(), gs.getName()));
                 gs.setSourceId(gs.getSourceId());
                 long res = db.globalShiftDao().insertGlobalShift(gs);
                 if (res != -1) {
                     addedGlobal++;
                 } else if (gs.getStartTime() != null && !gs.getStartTime().isEmpty()) {
-                    GlobalShift existing = db.globalShiftDao().getByUniqueKey(
-                            gs.getName(), gs.getDate(), gs.getStartTime(), gs.getEndTime());
+                    GlobalShift existing = db.globalShiftDao().getByUniqueKeyAndSource(
+                            gs.getName(), gs.getDate(), gs.getStartTime(), gs.getEndTime(), gs.getSourceType());
+                    if (existing == null) {
+                        existing = db.globalShiftDao().getByUniqueKey(
+                                gs.getName(), gs.getDate(), gs.getStartTime(), gs.getEndTime());
+                    }
                     if (existing != null) {
                         boolean changed = false;
                         if (gs.isHasAlarm() && (!existing.isHasAlarm()
@@ -336,6 +342,23 @@ public class BackupManager {
         summary.setSuccess(true);
         Log.d(TAG, "Reanimacja w całości wyliczona i osadzona pomyślnie z tarczą! Podsumowanie importowe: " + summary.toUserFriendlySummary());
         return summary;
+    }
+
+    private static String resolveLegacySourceType(String rawSource, boolean isManual, String category, String nameOrDesc) {
+        if (rawSource != null && !rawSource.trim().isEmpty()
+                && !GlobalShift.SOURCE_UNKNOWN.equals(rawSource.trim())) {
+            return rawSource.trim();
+        }
+        if (isManual) {
+            return GlobalShift.SOURCE_MANUAL;
+        }
+        String upperCat = category != null ? category.trim().toUpperCase(java.util.Locale.ROOT) : "";
+        String info = nameOrDesc != null ? nameOrDesc : "";
+        if ("OPEN".equals(upperCat) || "ZAMEK".equals(upperCat) || "MIĘDZYZMIANA".equals(upperCat)
+                || info.contains("(TL)") || info.contains("(Manager)") || info.contains("(Deputy)")) {
+            return GlobalShift.SOURCE_EXCEL_OFFICE;
+        }
+        return GlobalShift.SOURCE_EXCEL_STAFF;
     }
 
     private String generateShiftKey(Shift s) {

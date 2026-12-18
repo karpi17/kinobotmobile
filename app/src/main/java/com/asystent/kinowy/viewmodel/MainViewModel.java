@@ -923,6 +923,12 @@ public class MainViewModel extends AndroidViewModel {
             // 1. Globalny grafik (nowy)
             List<GlobalShift> globalShifts = ExcelParsingService.generateGlobalShifts(result);
             if (!globalShifts.isEmpty()) {
+                for (GlobalShift gs : globalShifts) {
+                    if (gs != null && (gs.getSourceType() == null
+                            || GlobalShift.SOURCE_UNKNOWN.equals(gs.getSourceType()))) {
+                        gs.setSourceType(GlobalShift.SOURCE_EXCEL_STAFF);
+                    }
+                }
                 globalShiftDao.insertAllSafe(globalShifts);
                 Log.d(TAG, "Global shifts zapisano (safe): " + globalShifts.size() + " rekordów");
             }
@@ -1240,6 +1246,9 @@ public class MainViewModel extends AndroidViewModel {
                     return s.getSourceType();
                 }
             }
+        }
+        if (srcDesc != null && srcDesc.toUpperCase(Locale.ROOT).contains("EXCEL")) {
+            return GlobalShift.SOURCE_EXCEL_STAFF;
         }
         return GlobalShift.SOURCE_UNKNOWN;
     }
@@ -1805,13 +1814,56 @@ public class MainViewModel extends AndroidViewModel {
                                                 InputStream fullParseStream = new ByteArrayInputStream(fileBytes);
                                                 ExcelParsingService.ParseResult fullResult =
                                                         excelParsingService.parseFullSchedule(fullParseStream);
-                                                populateGlobalShifts(fullResult);
+                                                if (fullResult != null) {
+                                                    List<GlobalShift> fallbackGlobalShifts =
+                                                            ExcelParsingService.generateGlobalShifts(fullResult);
+                                                    for (GlobalShift gs : fallbackGlobalShifts) {
+                                                        if (gs != null) {
+                                                            gs.setSourceType(GlobalShift.SOURCE_EXCEL_STAFF);
+                                                            gs.setSourceId(gmailSourceId);
+                                                        }
+                                                    }
+                                                    com.asystent.kinowy.parsers.ScheduleParseResult fallbackParseResult =
+                                                            new com.asystent.kinowy.parsers.ScheduleParseResult(
+                                                                    fullResult.getScheduleByName(),
+                                                                    fullResult.getAllDates(),
+                                                                    fullResult.getFoundNames(),
+                                                                    fallbackGlobalShifts,
+                                                                    new ArrayList<>(),
+                                                                    0.9f,
+                                                                    "Grafik Excel (.xlsx)"
+                                                            );
+                                                    fallbackParseResult.setSourceType(GlobalShift.SOURCE_EXCEL_STAFF);
+                                                    fallbackParseResult.setSourceId(gmailSourceId);
+
+                                                    java.util.List<GlobalShift> alarmsToCancel = new java.util.ArrayList<>();
+                                                    java.util.List<GlobalShift> alarmsToSchedule = new java.util.ArrayList<>();
+                                                    String currentUserName = resolveCurrentUserName();
+                                                    com.asystent.kinowy.db.AppDatabase.getInstance(getApplication()).runInTransaction(() ->
+                                                            syncGlobalShiftsInTransaction(
+                                                                    fallbackParseResult, GlobalShift.SOURCE_EXCEL_STAFF,
+                                                                    currentUserName, true, alarmsToCancel, alarmsToSchedule)
+                                                    );
+                                                    for (GlobalShift oldAlarmGs : alarmsToCancel) {
+                                                        com.asystent.kinowy.alarm.AlarmScheduler.cancelAlarm(getApplication(), oldAlarmGs);
+                                                    }
+                                                    for (GlobalShift currentGs : alarmsToSchedule) {
+                                                        com.asystent.kinowy.alarm.AlarmScheduler.scheduleOneOffAlarm(getApplication(), currentGs);
+                                                    }
+
+                                                    List<String> formattedNames =
+                                                            ExcelParsingService.getFormattedEmployeeNames(fullResult);
+                                                    for (String empName : formattedNames) {
+                                                        employeeDao.insertOrIgnore(new ActiveEmployee(empName));
+                                                    }
+                                                }
 
                                                 InputStream inputStream = new ByteArrayInputStream(fileBytes);
                                                 List<Shift> parsed = excelParsingService.parseSchedule(inputStream, targetUserName);
                                                 if (parsed != null) {
                                                     for (Shift s : parsed) {
                                                         if (s != null) {
+                                                            s.setSourceType(GlobalShift.SOURCE_EXCEL_STAFF);
                                                             s.setSourceId(gmailSourceId);
                                                         }
                                                     }
@@ -1924,7 +1976,6 @@ public class MainViewModel extends AndroidViewModel {
                 com.asystent.kinowy.db.AppDatabase.getInstance(getApplication()).runInTransaction(() -> {
                     for (String date : allWinningDates) {
                         List<Shift> dayWorkShifts = winningWorkShiftsByDate.get(date);
-                        if (dayWorkShifts == null || dayWorkShifts.isEmpty()) continue;
 
                         boolean hasManualWolne = false;
                         int manualWorkCount = 0;
@@ -1943,9 +1994,23 @@ public class MainViewModel extends AndroidViewModel {
                         }
 
                         if (hasManualWolne) continue;
+
+                        String effectiveSourceType = sourceTypeByDate.getOrDefault(date, GlobalShift.SOURCE_EXCEL_STAFF);
+                        if (effectiveSourceType == null || GlobalShift.SOURCE_UNKNOWN.equals(effectiveSourceType)) {
+                            effectiveSourceType = GlobalShift.SOURCE_EXCEL_STAFF;
+                        }
+
+                        if (dayWorkShifts == null || dayWorkShifts.isEmpty()) {
+                            if (manualWorkCount == 0) {
+                                List<Shift> cancelled = shiftRepository.deleteNonManualShiftsForDateAndSourceInTransaction(
+                                        date, effectiveSourceType);
+                                if (cancelled != null) notificationsToCancel.addAll(cancelled);
+                            }
+                            continue;
+                        }
+
                         if (dayWorkShifts.size() == 1 && manualWorkCount > 0) continue;
 
-                        String effectiveSourceType = sourceTypeByDate.getOrDefault(date, GlobalShift.SOURCE_UNKNOWN);
                         List<Shift> cancelled = shiftRepository.deleteNonManualShiftsForDateAndSourceInTransaction(
                                 date, effectiveSourceType);
                         if (cancelled != null) notificationsToCancel.addAll(cancelled);
@@ -1953,6 +2018,10 @@ public class MainViewModel extends AndroidViewModel {
                         for (Shift excelShift : dayWorkShifts) {
                             String cleanStart = excelShift.getStartTime() != null ? excelShift.getStartTime().trim() : "";
                             if (manualStartTimes.contains(cleanStart)) continue;
+                            if (excelShift.getSourceType() == null
+                                    || GlobalShift.SOURCE_UNKNOWN.equals(excelShift.getSourceType())) {
+                                excelShift.setSourceType(effectiveSourceType);
+                            }
                             shiftRepository.insertSync(excelShift);
                         }
                     }

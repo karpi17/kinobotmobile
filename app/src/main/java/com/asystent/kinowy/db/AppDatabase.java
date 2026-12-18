@@ -34,10 +34,11 @@ import com.asystent.kinowy.models.ScheduleImportLog;
  *  v14 → v15: dodano unikalny indeks na rate_history.active_from (jedna stawka na dzień)
  *  v15 → v16: dodano kolumny is_active, role i last_seen_date do active_employees
  *  v16 → v17: dodano kolumny source_type i source_id do global_shifts oraz shifts
+ *  v17 → v18: klasyfikacja starszych rekordów UNKNOWN i unikalny indeks global_shifts z source_type
  */
 @Database(
     entities = {Shift.class, Loss.class, Tip.class, MonthlyReport.class, ActiveEmployee.class, GlobalShift.class, ScheduleImportLog.class, RateHistory.class},
-    version = 17,
+    version = 18,
     exportSchema = true
 )
 public abstract class AppDatabase extends RoomDatabase {
@@ -393,6 +394,7 @@ public abstract class AppDatabase extends RoomDatabase {
         public void migrate(@androidx.annotation.NonNull SupportSQLiteDatabase database) {
             ensureSourceColumns(database, "global_shifts");
             ensureSourceColumns(database, "shifts");
+            backfillUnknownSourceTypes(database);
         }
 
         private void ensureSourceColumns(SupportSQLiteDatabase database, String tableName) {
@@ -419,6 +421,42 @@ public abstract class AppDatabase extends RoomDatabase {
                     "ALTER TABLE `" + tableName + "` ADD COLUMN `source_id` TEXT NOT NULL DEFAULT ''"
                 );
             }
+        }
+    };
+
+    private static void backfillUnknownSourceTypes(SupportSQLiteDatabase database) {
+        database.execSQL(
+            "UPDATE `global_shifts` SET `source_type` = CASE " +
+            "WHEN `is_manually_edited` = 1 OR `is_deleted` = 1 THEN 'MANUAL' " +
+            "WHEN `name` LIKE '%(TL)%' OR `name` LIKE '%(Manager)%' OR `name` LIKE '%(Deputy)%' " +
+            "  OR UPPER(`category`) IN ('OPEN', 'ZAMEK', 'MIĘDZYZMIANA') THEN 'EXCEL_OFFICE' " +
+            "ELSE 'EXCEL_STAFF' END " +
+            "WHERE `source_type` = 'UNKNOWN' OR `source_type` = ''"
+        );
+        database.execSQL(
+            "UPDATE `shifts` SET `source_type` = CASE " +
+            "WHEN `isManual` = 1 THEN 'MANUAL' " +
+            "WHEN UPPER(`category`) IN ('OPEN', 'ZAMEK', 'MIĘDZYZMIANA') " +
+            "  OR `description` LIKE '%(TL)%' OR `description` LIKE '%(Manager)%' OR `description` LIKE '%(Deputy)%' THEN 'EXCEL_OFFICE' " +
+            "ELSE 'EXCEL_STAFF' END " +
+            "WHERE `source_type` = 'UNKNOWN' OR `source_type` = ''"
+        );
+    }
+
+    /**
+     * v17 → v18
+     * Backfilluje ewentualne rekordy UNKNOWN z v17 oraz rozszerza unikalny indeks global_shifts
+     * o kolumnę `source_type`, pozwalając na niezależne przechowywanie tych samych zmian z różnych źródeł.
+     */
+    public static final Migration MIGRATION_17_18 = new Migration(17, 18) {
+        @Override
+        public void migrate(@androidx.annotation.NonNull SupportSQLiteDatabase database) {
+            backfillUnknownSourceTypes(database);
+            database.execSQL("DROP INDEX IF EXISTS `index_global_shifts_name_date_start_time_end_time`");
+            database.execSQL(
+                "CREATE UNIQUE INDEX IF NOT EXISTS `index_global_shifts_name_date_start_time_end_time_source_type` " +
+                "ON `global_shifts` (`name`, `date`, `start_time`, `end_time`, `source_type`)"
+            );
         }
     };
 
@@ -449,7 +487,8 @@ public abstract class AppDatabase extends RoomDatabase {
                         MIGRATION_13_14, // v13 → v14 (historia stawek)
                         MIGRATION_14_15, // v14 → v15 (unikalny indeks na active_from)
                         MIGRATION_15_16, // v15 → v16 (aktywność i role pracowników)
-                        MIGRATION_16_17  // v16 → v17 (izolacja źródeł importu)
+                        MIGRATION_16_17, // v16 → v17 (izolacja źródeł importu)
+                        MIGRATION_17_18  // v17 → v18 (backfill UNKNOWN + indeks source_type)
                     )
                     // Fallback wyłącznie dla przestarzałych odsłon (v1 i v2) przed uruchomieniem wczesnych archiwizowanych migracji
                     .fallbackToDestructiveMigrationFrom(1, 2)

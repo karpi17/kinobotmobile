@@ -68,7 +68,7 @@ public class AlarmScheduler {
         return prefs.getBoolean(KEY_ALARM_DEGRADED, false);
     }
 
-    private static void setAlarmDegraded(Context context, boolean degraded) {
+    public static void setAlarmDegraded(Context context, boolean degraded) {
         if (context == null) return;
         context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
                 .edit()

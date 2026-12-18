@@ -25,7 +25,7 @@ import androidx.room.Index;
     tableName = "global_shifts",
     indices = {
         @Index(value = "date"),
-        @Index(value = {"name", "date", "start_time", "end_time"}, unique = true)
+        @Index(value = {"name", "date", "start_time", "end_time", "source_type"}, unique = true)
     }
 )
 public class GlobalShift {

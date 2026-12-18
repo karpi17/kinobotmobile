@@ -81,7 +81,9 @@ public class BootAlarmReceiver extends BroadcastReceiver {
             } catch (Exception e) {
                 Log.e(TAG, "❌ Błąd podczas reschedulowania alarmów: " + e.getMessage(), e);
             } finally {
-                pendingResult.finish();
+                if (pendingResult != null) {
+                    pendingResult.finish();
+                }
                 executor.shutdown();
             }
         });

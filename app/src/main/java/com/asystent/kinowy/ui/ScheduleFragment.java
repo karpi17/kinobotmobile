@@ -652,6 +652,24 @@ public class ScheduleFragment extends Fragment implements ShiftAdapter.OnShiftCl
                             .show();
                 }
             }
+
+            if (isChecked && (!com.asystent.kinowy.alarm.AlarmScheduler.canScheduleExactAlarms(requireContext())
+                    || com.asystent.kinowy.alarm.AlarmScheduler.isAlarmDegraded(requireContext()))) {
+                com.google.android.material.snackbar.Snackbar snackbar =
+                        com.google.android.material.snackbar.Snackbar.make(
+                                dialogView,
+                                "Budzik działa w trybie przybliżonym — włącz dokładne alarmy w ustawieniach",
+                                com.google.android.material.snackbar.Snackbar.LENGTH_LONG);
+                if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.S) {
+                    snackbar.setAction("Ustawienia", v -> {
+                        android.content.Intent exactIntent = new android.content.Intent(
+                                android.provider.Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM,
+                                android.net.Uri.parse("package:" + requireContext().getPackageName()));
+                        startActivity(exactIntent);
+                    });
+                }
+                snackbar.show();
+            }
         });
 
         // Sekcja współpracowników (w szczegółach zmiany domyślnie pokazujemy całą obsadę dnia z opcją przełączenia)

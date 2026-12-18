@@ -102,6 +102,14 @@ public class ExcelParsingService implements ScheduleParser {
             return new ScheduleParseResult(null, null, null, null, warnings, 0.0f, "Excel");
         }
 
+        String sourceId = "EXCEL_STAFF";
+        if (legacyResult.getAllDates() != null && !legacyResult.getAllDates().isEmpty()) {
+            String firstDate = legacyResult.getAllDates().get(0);
+            if (firstDate != null && firstDate.length() >= 7) {
+                sourceId = "EXCEL_STAFF:" + firstDate.substring(0, 7);
+            }
+        }
+
         List<GlobalShift> globalShifts = generateGlobalShifts(legacyResult);
         List<ParserWarning> warnings = new ArrayList<>();
         float confidence = 0.95f;
@@ -115,6 +123,8 @@ public class ExcelParsingService implements ScheduleParser {
                 confidence,
                 "Grafik Excel (.xlsx)"
         );
+        unifiedResult.setSourceType(GlobalShift.SOURCE_EXCEL_STAFF);
+        unifiedResult.setSourceId(sourceId);
 
         if (options != null && options.getTargetUserName() != null && !options.getTargetUserName().isEmpty()) {
             List<Shift> userShifts = parseScheduleFromParsedResult(legacyResult, options.getTargetUserName());
@@ -470,7 +480,14 @@ public class ExcelParsingService implements ScheduleParser {
 
         // Utwórz Shift (godziny obliczane na żądanie przez calculateHours())
         // confirmed = false (do potwierdzenia przez użytkownika)
-        return new Shift(dateStr, startStr, endStr, desc.toString(), false, false, category);
+        Shift shift = new Shift(dateStr, startStr, endStr, desc.toString(), false, false, category);
+        shift.setSourceType(GlobalShift.SOURCE_EXCEL_STAFF);
+        if (dateStr != null && dateStr.length() >= 7) {
+            shift.setSourceId("EXCEL_STAFF:" + dateStr.substring(0, 7));
+        } else {
+            shift.setSourceId("EXCEL_STAFF");
+        }
+        return shift;
     }
 
     /**
@@ -642,6 +659,11 @@ public class ExcelParsingService implements ScheduleParser {
                     shift.getEndTime(),
                     shift.getCategory()
                 );
+                gs.setSourceType(GlobalShift.SOURCE_EXCEL_STAFF);
+                String srcId = (shift.getSourceId() != null && !shift.getSourceId().isEmpty())
+                        ? shift.getSourceId()
+                        : (shift.getDate().length() >= 7 ? "EXCEL_STAFF:" + shift.getDate().substring(0, 7) : "EXCEL_STAFF");
+                gs.setSourceId(srcId);
                 globalShifts.add(gs);
             }
         }

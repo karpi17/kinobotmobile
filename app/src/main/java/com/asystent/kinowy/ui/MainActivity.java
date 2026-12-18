@@ -176,6 +176,37 @@ public class MainActivity extends AppCompatActivity
     }
 
     @Override
+    protected void onResume() {
+        super.onResume();
+        if (com.asystent.kinowy.alarm.AlarmScheduler.canScheduleExactAlarms(this)) {
+            if (com.asystent.kinowy.alarm.AlarmScheduler.isAlarmDegraded(this)) {
+                com.asystent.kinowy.alarm.AlarmScheduler.setAlarmDegraded(this, false);
+            }
+            return;
+        }
+        if (com.asystent.kinowy.alarm.AlarmScheduler.isAlarmDegraded(this)
+                || !com.asystent.kinowy.alarm.AlarmScheduler.canScheduleExactAlarms(this)) {
+            View root = findViewById(R.id.fragment_container);
+            if (root != null) {
+                com.google.android.material.snackbar.Snackbar snackbar =
+                        com.google.android.material.snackbar.Snackbar.make(
+                                root,
+                                "Uwaga: Budzik działa w trybie przybliżonym (brak uprawnienia do dokładnych alarmów)",
+                                com.google.android.material.snackbar.Snackbar.LENGTH_LONG);
+                if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.S) {
+                    snackbar.setAction("Włącz", v -> {
+                        android.content.Intent intent = new android.content.Intent(
+                                android.provider.Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM,
+                                android.net.Uri.parse("package:" + getPackageName()));
+                        startActivity(intent);
+                    });
+                }
+                snackbar.show();
+            }
+        }
+    }
+
+    @Override
     protected void onSaveInstanceState(@NonNull Bundle outState) {
         super.onSaveInstanceState(outState);
         outState.putInt(KEY_SELECTED_NAV_ID, selectedNavId);
